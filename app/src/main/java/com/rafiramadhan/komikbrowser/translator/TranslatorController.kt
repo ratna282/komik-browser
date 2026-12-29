@@ -1,0 +1,109 @@
+package com.rafiramadhan.komikbrowser.translator
+
+import com.rafiramadhan.komikbrowser.settings.AiSettings
+import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+class TranslatorController(
+    private val scope: CoroutineScope,
+    private val settingsStore: AppSettingsStore,
+    private val gateway: AiGateway,
+) {
+    private val _state = MutableStateFlow(TranslatorUiState(ai = settingsStore.load().ai))
+    val state: StateFlow<TranslatorUiState> = _state.asStateFlow()
+
+    fun setMode(mode: TranslationMode) {
+        _state.update { it.copy(mode = mode) }
+    }
+
+    fun updateAiSettings(next: AiSettings) {
+        val settings = settingsStore.load()
+        settingsStore.save(settings.copy(ai = next))
+        _state.update { it.copy(ai = next) }
+    }
+
+    fun loadModels() {
+        _state.update { it.copy(isLoading = true, error = null) }
+        scope.launch {
+            try {
+                val ai = _state.value.ai
+                val models = gateway.listModels(ai.baseUrl, ai.apiKey)
+                _state.update { it.copy(availableModels = models) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+            } finally {
+                _state.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun translateText(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) {
+            _state.update { it.copy(error = "Teks kosong.", isLoading = false) }
+            return
+        }
+        _state.update { it.copy(isLoading = true, error = null) }
+        scope.launch {
+            try {
+                val ai = _state.value.ai
+                val result = gateway.translateText(ai, trimmed)
+                _state.update { it.copy(textResult = result) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+            } finally {
+                _state.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun onImagePicked(image: PickedImage) {
+        _state.update { it.copy(selectedImage = image, blocks = null, error = null) }
+    }
+
+    fun translateImage() {
+        val image = _state.value.selectedImage
+        if (image == null) {
+            _state.update { it.copy(error = "Pilih gambar dulu.", isLoading = false) }
+            return
+        }
+        _state.update { it.copy(isLoading = true, error = null) }
+        scope.launch {
+            try {
+                val ai = _state.value.ai
+                val blocks = gateway.translateImage(ai, image.bytes, image.mimeType, image.width, image.height)
+                _state.update { it.copy(blocks = blocks) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+            } catch (e: Exception) {
+                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+            } finally {
+                _state.update { it.copy(isLoading = false) }
+            }
+        }
+    }
+
+    fun clearError() {
+        _state.update { it.copy(error = null) }
+    }
+
+    private companion object {
+        const val GENERIC_ERROR = "Terjadi kesalahan."
+    }
+}

@@ -6,6 +6,7 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
 import com.rafiramadhan.komikbrowser.browser.BrowserController
 import com.rafiramadhan.komikbrowser.browser.DownloadEntry
 import com.rafiramadhan.komikbrowser.browser.DownloadStore
@@ -15,6 +16,10 @@ import com.rafiramadhan.komikbrowser.browser.TabManager
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.KeyValueStore
+import com.rafiramadhan.komikbrowser.translator.AiClient
+import com.rafiramadhan.komikbrowser.translator.AiGateway
+import com.rafiramadhan.komikbrowser.translator.TranslatorController
+import okhttp3.OkHttpClient
 import org.json.JSONArray
 
 class AppViewModel(
@@ -30,6 +35,9 @@ class AppViewModel(
     val browserController = BrowserController(tabManager, historyStore, downloadStore)
     val history = mutableStateListOf<HistoryEntry>()
     val downloads = mutableStateListOf<DownloadEntry>()
+    val httpClient: OkHttpClient = OkHttpClient()
+    val aiClient: AiGateway = AiClient(httpClient)
+    val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
 
     fun start() {
         browserController.start(restoredTabs())

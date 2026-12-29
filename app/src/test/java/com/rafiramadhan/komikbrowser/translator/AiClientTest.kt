@@ -1,0 +1,180 @@
+package com.rafiramadhan.komikbrowser.translator
+
+import android.util.Base64
+import com.rafiramadhan.komikbrowser.settings.AiSettings
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class AiClientTest {
+    private lateinit var server: MockWebServer
+    private lateinit var client: AiClient
+    private lateinit var settings: AiSettings
+
+    @Before fun setUp() {
+        server = MockWebServer()
+        server.start()
+        client = AiClient(OkHttpClient())
+        settings = AiSettings(
+            baseUrl = server.url("/v1").toString(),
+            apiKey = "test-key",
+            model = "plan",
+            targetLanguage = "Indonesia",
+            styleInstruction = "bahasa gaul",
+        )
+    }
+
+    @After fun tearDown() {
+        runCatching { server.shutdown() }
+    }
+
+    @Test fun translateTextSendsSystemAndUserMessages() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"choices\":[{\"message\":{\"content\":\" Halo \"}}]}"),
+        )
+
+        val result = runBlocking { client.translateText(settings, "Halo") }
+
+        assertEquals("Halo", result)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/v1/chat/completions", request.path)
+        assertEquals("Bearer test-key", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("plan", body.getString("model"))
+        val messages = body.getJSONArray("messages")
+        assertEquals("system", messages.getJSONObject(0).getString("role"))
+        assertTrue(messages.getJSONObject(0).getString("content").contains("bahasa gaul"))
+        assertEquals("user", messages.getJSONObject(1).getString("role"))
+        assertTrue(messages.getJSONObject(1).getString("content").contains("Halo"))
+    }
+
+    @Test fun translateTextOmitsAuthorizationWhenApiKeyBlank() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"choices\":[{\"message\":{\"content\":\"Halo\"}}]}"),
+        )
+
+        runBlocking { client.translateText(settings.copy(apiKey = ""), "Halo") }
+
+        assertNull(server.takeRequest().getHeader("Authorization"))
+    }
+
+    @Test fun translateImageSendsDataUrlAndParsesBlocks() {
+        val bytes = byteArrayOf(1, 2, 3, 4)
+        val content = JSONObject()
+            .put(
+                "blocks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("x1", 0)
+                        .put("y1", 0)
+                        .put("x2", 500)
+                        .put("y2", 500)
+                        .put("original", "Halo")
+                        .put("translated", "Hello"),
+                ),
+            )
+            .toString()
+        val response = JSONObject()
+            .put(
+                "choices",
+                JSONArray().put(
+                    JSONObject().put("message", JSONObject().put("content", content)),
+                ),
+            )
+            .toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(response))
+
+        val blocks = runBlocking { client.translateImage(settings, bytes, "image/png", 1000, 2000) }
+
+        assertEquals(1, blocks.size)
+        assertEquals(BlockRect(0f, 0f, 500f, 1000f), blocks.single().rect)
+        assertEquals("Halo", blocks.single().original)
+        assertEquals("Hello", blocks.single().translated)
+
+        val request = server.takeRequest()
+        assertEquals("/v1/chat/completions", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        val userContent = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+        assertEquals("text", userContent.getJSONObject(0).getString("type"))
+        val text = userContent.getJSONObject(0).getString("text")
+        assertTrue(text.contains("lebar=1000"))
+        assertTrue(text.contains("tinggi=2000"))
+        assertEquals("image_url", userContent.getJSONObject(1).getString("type"))
+        val expectedUrl = "data:image/png;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        assertEquals(
+            expectedUrl,
+            userContent.getJSONObject(1).getJSONObject("image_url").getString("url"),
+        )
+    }
+
+    @Test fun listModelsReadsDataIds() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"data\":[{\"id\":\"plan\"},{\"id\":\"mimo-v2.5\"}]}"),
+        )
+
+        val models = runBlocking { client.listModels(settings.baseUrl, "test-key") }
+
+        assertEquals(listOf("plan", "mimo-v2.5"), models)
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("/v1/models", request.path)
+        assertEquals("Bearer test-key", request.getHeader("Authorization"))
+    }
+
+    @Test fun httpErrorUsesApiErrorMessage() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setBody("{\"error\":{\"message\":\"invalid api key\"}}"),
+        )
+
+        val error = runCatching { runBlocking { client.translateText(settings, "Halo") } }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertTrue(error!!.message!!.contains("invalid api key"))
+        assertTrue(error.message!!.contains("401"))
+    }
+
+    @Test fun nonJsonSuccessBodyThrowsAiException() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("bukan json"))
+
+        val error = runCatching { runBlocking { client.translateText(settings, "Halo") } }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+    }
+
+    @Test fun ioFailureBecomesConnectionAiException() {
+        val dead = MockWebServer()
+        dead.start()
+        val url = dead.url("/v1").toString()
+        dead.shutdown()
+
+        val error = runCatching {
+            runBlocking { client.translateText(settings.copy(baseUrl = url), "Halo") }
+        }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertTrue(error!!.message!!.contains("Gagal terhubung"))
+    }
+}

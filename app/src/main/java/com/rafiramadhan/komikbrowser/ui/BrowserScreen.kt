@@ -242,7 +242,7 @@ fun BrowserScreen(
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
-                        text = { Text("Buka Penerjemah") },
+                        text = { Text("Terjemahkan") },
                         onClick = { menuOpen = false; onOpenTranslator() },
                         modifier = Modifier.testTag("menu-translator"),
                     )

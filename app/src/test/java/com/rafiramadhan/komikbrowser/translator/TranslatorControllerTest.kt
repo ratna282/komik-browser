@@ -1,0 +1,227 @@
+package com.rafiramadhan.komikbrowser.translator
+
+import com.rafiramadhan.komikbrowser.settings.AiSettings
+import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
+import com.rafiramadhan.komikbrowser.settings.BrowserSettings
+import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+@OptIn(ExperimentalCoroutinesApi::class)
+class TranslatorControllerTest {
+    private class ImageCall(
+        val settings: AiSettings,
+        val bytes: ByteArray,
+        val mimeType: String,
+        val width: Int,
+        val height: Int,
+    )
+
+    private class FakeGateway : AiGateway {
+        var textResult = "Hello"
+        var imageResult: List<TranslationBlock> = emptyList()
+        var modelsResult: List<String> = listOf("plan")
+        var textError: Exception? = null
+        var imageError: Exception? = null
+        var modelsError: Exception? = null
+        val textCalls = mutableListOf<String>()
+        val imageCalls = mutableListOf<ImageCall>()
+        val modelsCalls = mutableListOf<Pair<String, String>>()
+        var controller: TranslatorController? = null
+        var loadingDuringTextCall: Boolean? = null
+        var loadingDuringImageCall: Boolean? = null
+
+        override suspend fun listModels(baseUrl: String, apiKey: String): List<String> {
+            modelsCalls += baseUrl to apiKey
+            modelsError?.let { throw it }
+            return modelsResult
+        }
+
+        override suspend fun translateText(settings: AiSettings, text: String): String {
+            textCalls += text
+            loadingDuringTextCall = controller?.state?.value?.isLoading
+            textError?.let { throw it }
+            return textResult
+        }
+
+        override suspend fun translateImage(
+            settings: AiSettings,
+            bytes: ByteArray,
+            mimeType: String,
+            width: Int,
+            height: Int,
+        ): List<TranslationBlock> {
+            imageCalls += ImageCall(settings, bytes, mimeType, width, height)
+            loadingDuringImageCall = controller?.state?.value?.isLoading
+            imageError?.let { throw it }
+            return imageResult
+        }
+    }
+
+    private val store = InMemoryKeyValueStore()
+    private val settingsStore = AppSettingsStore(store)
+    private val gateway = FakeGateway()
+
+    private fun TestScope.newController(): TranslatorController =
+        TranslatorController(this, settingsStore, gateway).also { gateway.controller = it }
+
+    @Test fun translateTextTrimsInputAndShowsLoading() = runTest {
+        gateway.textResult = "Hello"
+        val controller = newController()
+
+        controller.translateText("  Halo  ")
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals("Hello", state.textResult)
+        assertFalse(state.isLoading)
+        assertNull(state.error)
+        assertEquals(listOf("Halo"), gateway.textCalls)
+        assertEquals(true, gateway.loadingDuringTextCall)
+    }
+
+    @Test fun translateTextRejectsBlankInputWithoutCallingGateway() = runTest {
+        val controller = newController()
+
+        controller.translateText("   ")
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals("Teks kosong.", state.error)
+        assertFalse(state.isLoading)
+        assertTrue(gateway.textCalls.isEmpty())
+    }
+
+    @Test fun translateTextSurfacesAiException() = runTest {
+        gateway.textError = AiException("HTTP 401: invalid api key")
+        val controller = newController()
+
+        controller.translateText("Halo")
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals("HTTP 401: invalid api key", state.error)
+        assertFalse(state.isLoading)
+    }
+
+    @Test fun setModeKeepsResultsOfEachMode() = runTest {
+        gateway.textResult = "Halo dunia"
+        gateway.imageResult = listOf(
+            TranslationBlock(BlockRect(0f, 0f, 10f, 10f), "Halo", "Hello"),
+        )
+        val controller = newController()
+
+        controller.translateText("Halo")
+        advanceUntilIdle()
+        controller.setMode(TranslationMode.IMAGE)
+        controller.onImagePicked(PickedImage(byteArrayOf(1, 2), "image/png", 100, 200))
+        controller.translateImage()
+        advanceUntilIdle()
+
+        assertEquals(TranslationMode.IMAGE, controller.state.value.mode)
+        assertEquals("Halo dunia", controller.state.value.textResult)
+        assertEquals(1, controller.state.value.blocks!!.size)
+
+        controller.setMode(TranslationMode.TEXT)
+        assertEquals(TranslationMode.TEXT, controller.state.value.mode)
+        assertEquals("Halo dunia", controller.state.value.textResult)
+        assertEquals("Hello", controller.state.value.blocks!!.single().translated)
+    }
+
+    @Test fun translateImageWithoutPickedImageShowsError() = runTest {
+        val controller = newController()
+
+        controller.translateImage()
+        advanceUntilIdle()
+
+        assertEquals("Pilih gambar dulu.", controller.state.value.error)
+        assertFalse(controller.state.value.isLoading)
+        assertTrue(gateway.imageCalls.isEmpty())
+    }
+
+    @Test fun translateImagePassesPickedImageDetailsToGateway() = runTest {
+        val block = TranslationBlock(BlockRect(10f, 20f, 30f, 40f), "Halo", "Hello")
+        gateway.imageResult = listOf(block)
+        val controller = newController()
+        val picked = PickedImage(byteArrayOf(5, 6, 7), "image/jpeg", 800, 1200)
+
+        controller.onImagePicked(picked)
+        controller.translateImage()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(listOf(block), state.blocks)
+        assertNull(state.error)
+        assertFalse(state.isLoading)
+        assertEquals(1, gateway.imageCalls.size)
+        val call = gateway.imageCalls.single()
+        assertArrayEquals(byteArrayOf(5, 6, 7), call.bytes)
+        assertEquals("image/jpeg", call.mimeType)
+        assertEquals(800, call.width)
+        assertEquals(1200, call.height)
+        assertEquals(controller.state.value.ai, call.settings)
+        assertEquals(true, gateway.loadingDuringImageCall)
+    }
+
+    @Test fun loadModelsFillsAvailableModelsAndSurfacesErrors() = runTest {
+        gateway.modelsResult = listOf("plan", "mimo-v2.5")
+        val controller = newController()
+
+        controller.loadModels()
+        advanceUntilIdle()
+
+        assertEquals(listOf("plan", "mimo-v2.5"), controller.state.value.availableModels)
+        assertNull(controller.state.value.error)
+        assertEquals(controller.state.value.ai.baseUrl to controller.state.value.ai.apiKey, gateway.modelsCalls.single())
+
+        gateway.modelsError = AiException("Gagal ambil model")
+        controller.loadModels()
+        advanceUntilIdle()
+
+        assertEquals("Gagal ambil model", controller.state.value.error)
+        assertFalse(controller.state.value.isLoading)
+    }
+
+    @Test fun updateAiSettingsPersistsAndKeepsOtherSettings() = runTest {
+        settingsStore.save(BrowserSettings(searchEngineId = "bing"))
+        val next = AiSettings(
+            baseUrl = "https://ai.test/v1",
+            apiKey = "rahasia",
+            model = "mimo",
+            targetLanguage = "Inggris",
+            styleInstruction = "bahasa gaul",
+        )
+        val controller = newController()
+
+        controller.updateAiSettings(next)
+
+        assertEquals(next, controller.state.value.ai)
+        assertEquals(next, settingsStore.load().ai)
+        assertEquals("bing", settingsStore.load().searchEngineId)
+    }
+
+    @Test fun clearErrorRemovesError() = runTest {
+        gateway.textError = AiException("boom")
+        val controller = newController()
+        controller.translateText("Halo")
+        advanceUntilIdle()
+        assertEquals("boom", controller.state.value.error)
+
+        controller.clearError()
+
+        assertNull(controller.state.value.error)
+    }
+}

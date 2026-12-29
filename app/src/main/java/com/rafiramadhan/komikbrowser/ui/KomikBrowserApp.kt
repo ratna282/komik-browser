@@ -36,6 +36,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
+import com.rafiramadhan.komikbrowser.ui.translator.TranslatorScreen
 enum class AppSection(val label: String) {
     BROWSER("Beranda"),
     DOWNLOADS("Unduhan"),
@@ -101,15 +103,24 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
             val activeRoute = route
-            if (activeRoute != null) {
+            if (activeRoute == "translator") {
+                TranslatorScreen(
+                    controller = viewModel.translatorController,
+                    onOpenAiSettings = { route = "ai-settings" },
+                    onBack = { route = null },
+                )
+            } else if (activeRoute == "ai-settings") {
+                AiSettingsScreen(
+                    controller = viewModel.translatorController,
+                    onBack = { route = null },
+                )
+            } else if (activeRoute != null) {
                 Column(Modifier.fillMaxSize()) {
                     TopAppBar(
                         title = {
                             Text(
                                 when (activeRoute) {
                                     "pengaturan" -> "Pengaturan Browser"
-                                    "penerjemah" -> "Penerjemah"
-                                    "ai" -> "Penerjemah AI"
                                     "ublock" -> "Adblock (uBlockDNS)"
                                     "proxy" -> "Proxy"
                                     else -> "Komik Browser"
@@ -147,7 +158,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             viewModel.refreshDownloads()
                             section = AppSection.DOWNLOADS
                         },
-                        onOpenTranslator = { route = "penerjemah" },
+                        onOpenTranslator = { route = "translator" },
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(
@@ -202,8 +213,8 @@ private fun SettingsRouteContent(
         },
         onOpenUblockDns = { onOpenRoute("ublock") },
         onOpenProxy = { onOpenRoute("proxy") },
-        onOpenAiSettings = { onOpenRoute("ai") },
-        onOpenTranslator = { onOpenRoute("penerjemah") },
+        onOpenAiSettings = { onOpenRoute("ai-settings") },
+        onOpenTranslator = { onOpenRoute("translator") },
         showTitle = showTitle,
     )
 }
@@ -213,8 +224,6 @@ private fun RoutePlaceholder(route: String) {
     Box(Modifier.fillMaxSize().padding(24.dp)) {
         Text(
             when (route) {
-                "penerjemah" -> "Penerjemah segera hadir."
-                "ai" -> "Pengaturan Penerjemah AI segera hadir."
                 "ublock" -> "Pengaturan uBlockDNS segera hadir."
                 "proxy" -> "Pengaturan Proxy segera hadir."
                 else -> "Segera hadir."
