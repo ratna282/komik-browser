@@ -30,12 +30,22 @@ class BrowserController(
 
     fun onPageFinished(tabId: String, url: String, title: String?) {
         val tab = tabs.value.tabs.firstOrNull { it.id == tabId } ?: return
-        val displayTitle = title?.trim().takeUnless { it.isNullOrEmpty() } ?: url
+        val displayTitle = WebViewPolicy.historyLabel(url, title)
         tabManager.updateTab(tabId) {
             it.copy(url = url, title = displayTitle, isLoading = false)
         }
         if (url.startsWith("http")) {
             historyStore.add(url, displayTitle, tab.isPrivate)
+        }
+    }
+
+    fun navigate(tabId: String, url: String) {
+        tabManager.updateTab(tabId) { it.copy(url = url, isLoading = true) }
+    }
+
+    fun updateNavigationState(tabId: String, canGoBack: Boolean, canGoForward: Boolean) {
+        tabManager.updateTab(tabId) {
+            it.copy(canGoBack = canGoBack, canGoForward = canGoForward)
         }
     }
 

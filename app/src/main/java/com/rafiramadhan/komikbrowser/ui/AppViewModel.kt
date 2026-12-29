@@ -1,0 +1,95 @@
+package com.rafiramadhan.komikbrowser.ui
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.ViewModel
+import com.rafiramadhan.komikbrowser.browser.BrowserController
+import com.rafiramadhan.komikbrowser.browser.DownloadEntry
+import com.rafiramadhan.komikbrowser.browser.DownloadStore
+import com.rafiramadhan.komikbrowser.browser.HistoryEntry
+import com.rafiramadhan.komikbrowser.browser.HistoryStore
+import com.rafiramadhan.komikbrowser.browser.TabManager
+import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
+import com.rafiramadhan.komikbrowser.settings.BrowserSettings
+import com.rafiramadhan.komikbrowser.settings.KeyValueStore
+import org.json.JSONArray
+
+class AppViewModel(
+    val store: KeyValueStore,
+    val appContext: Context? = null,
+) : ViewModel() {
+    val settingsStore = AppSettingsStore(store)
+    var settings by mutableStateOf(settingsStore.load())
+        private set
+    val tabManager = TabManager()
+    val historyStore = HistoryStore(store)
+    val downloadStore = DownloadStore(store)
+    val browserController = BrowserController(tabManager, historyStore, downloadStore)
+    val history = mutableStateListOf<HistoryEntry>()
+    val downloads = mutableStateListOf<DownloadEntry>()
+
+    fun start() {
+        browserController.start(restoredTabs())
+        refreshHistory()
+        refreshDownloads()
+    }
+
+    fun updateSettings(next: BrowserSettings) {
+        settings = next
+        settingsStore.save(next)
+    }
+
+    fun refreshHistory() {
+        history.clear()
+        history.addAll(historyStore.all())
+    }
+
+    fun refreshDownloads() {
+        downloads.clear()
+        downloads.addAll(downloadStore.all())
+    }
+
+    fun onAppBackground() {
+        store.putString(TABS_KEY, encodeStringArray(tabManager.restorableNormalUrls()))
+    }
+
+    private fun encodeStringArray(values: List<String>): String =
+        values.joinToString(prefix = "[", postfix = "]", separator = ",") { value ->
+            buildString {
+                append('"')
+                for (ch in value) {
+                    when (ch) {
+                        '"' -> append("\\\"")
+                        '\\' -> append("\\\\")
+                        '\n' -> append("\\n")
+                        '\r' -> append("\\r")
+                        '\t' -> append("\\t")
+                        else -> if (ch < ' ') append("\\u%04x".format(ch.code)) else append(ch)
+                    }
+                }
+                append('"')
+            }
+        }
+
+    fun restoredTabs(): List<String> {
+        val raw = store.getString(TABS_KEY) ?: return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            val result = mutableListOf<String>()
+            for (i in 0 until array.length()) {
+                val url = array.optString(i)
+                if (url.startsWith("http://") || url.startsWith("https://")) {
+                    result += url
+                }
+            }
+            result
+        }.getOrDefault(emptyList())
+    }
+
+    companion object {
+        const val TABS_KEY = "tabs_v1"
+    }
+}

@@ -3,7 +3,9 @@ package com.rafiramadhan.komikbrowser.ui
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 import org.junit.Rule
 import org.junit.Test
@@ -18,8 +20,13 @@ import org.robolectric.annotation.GraphicsMode
 class BrowserShellTest {
     @get:Rule val compose = createComposeRule()
 
+    private fun launchApp() {
+        val vm = AppViewModel(InMemoryKeyValueStore())
+        compose.setContent { KomikBrowserTheme { KomikBrowserApp(viewModel = vm) } }
+    }
+
     @Test fun bottomNavShowsFourMenuItems() {
-        compose.setContent { KomikBrowserTheme { KomikBrowserApp() } }
+        launchApp()
         listOf(
             "nav-browser" to "Beranda",
             "nav-downloads" to "Unduhan",
@@ -30,9 +37,9 @@ class BrowserShellTest {
         }
     }
 
-    @Test fun settingsNavShowsPlaceholder() {
-        compose.setContent { KomikBrowserTheme { KomikBrowserApp() } }
+    @Test fun settingsNavShowsSettingsScreen() {
+        launchApp()
         compose.onNodeWithTag("nav-settings").performClick()
-        compose.onNodeWithTag("section-content").assertTextEquals("Pengaturan")
+        compose.onNodeWithText("Mesin pencari").assertExists()
     }
 }

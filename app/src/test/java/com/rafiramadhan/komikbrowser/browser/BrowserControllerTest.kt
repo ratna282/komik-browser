@@ -112,23 +112,41 @@ class BrowserControllerTest {
         assertNull(kv.getString("history_v1"))
     }
 
-    @Test fun onPageFinishedFallsBackToUrlWhenTitleBlank() {
+    @Test fun onPageFinishedFallsBackToHostWhenTitleBlank() {
         controller.start()
         val id = controller.openTab("https://a.test")
 
         controller.onPageFinished(id, "https://a.test/x", null)
-        assertEquals("https://a.test/x", controller.tabs.value.activeTab!!.title)
+        assertEquals("a.test", controller.tabs.value.activeTab!!.title)
 
-        controller.onPageFinished(id, "https://a.test/y", "   ")
-        assertEquals("https://a.test/y", controller.tabs.value.activeTab!!.title)
+        controller.onPageFinished(id, "https://b.test/y", "   ")
+        assertEquals("b.test", controller.tabs.value.activeTab!!.title)
 
         assertEquals(
             listOf(
-                HistoryEntry("https://a.test/y", "https://a.test/y", 1_000L),
-                HistoryEntry("https://a.test/x", "https://a.test/x", 1_000L),
+                HistoryEntry("https://b.test/y", "b.test", 1_000L),
+                HistoryEntry("https://a.test/x", "a.test", 1_000L),
             ),
             historyStore.all(),
         )
+    }
+
+    @Test fun updateNavigationStateUpdatesOnlyTargetTab() {
+        controller.start()
+        val id = controller.openTab("https://a.test")
+
+        controller.updateNavigationState(id, canGoBack = true, canGoForward = true)
+
+        val target = controller.tabs.value.tabs.first { it.id == id }
+        assertTrue(target.canGoBack)
+        assertTrue(target.canGoForward)
+        val other = controller.tabs.value.tabs.first { it.id == "t1" }
+        assertFalse(other.canGoBack)
+        assertFalse(other.canGoForward)
+
+        val before = controller.tabs.value
+        controller.updateNavigationState("hantu", canGoBack = true, canGoForward = true)
+        assertEquals(before, controller.tabs.value)
     }
 
     @Test fun onPageFinishedNonHttpUrlIsNotRecorded() {
