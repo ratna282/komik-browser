@@ -1,0 +1,80 @@
+package com.rafiramadhan.komikbrowser.settings
+
+import org.json.JSONObject
+
+data class AiSettings(
+    val baseUrl: String = "http://192.168.2.1:20130/v1",
+    val apiKey: String = "",
+    val model: String = "plan",
+    val targetLanguage: String = "Indonesia",
+    val styleInstruction: String = "",
+)
+
+data class BrowserSettings(
+    val searchEngineId: String = "duckduckgo",
+    val ai: AiSettings = AiSettings(),
+    val dohUrl: String = "",
+    val adblockEnabled: Boolean = false,
+    val activeProxyId: String? = null,
+    val proxyEnabled: Boolean = false,
+)
+
+class AppSettingsStore(private val store: KeyValueStore) {
+    fun load(): BrowserSettings {
+        val raw = store.getString(KEY) ?: return BrowserSettings()
+        return runCatching { decode(JSONObject(raw)) }.getOrDefault(BrowserSettings())
+    }
+
+    fun save(settings: BrowserSettings) {
+        store.putString(KEY, encode(settings).toString())
+    }
+
+    private fun encode(settings: BrowserSettings): JSONObject = JSONObject()
+        .put("searchEngineId", settings.searchEngineId)
+        .put(
+            "ai",
+            JSONObject()
+                .put("baseUrl", settings.ai.baseUrl)
+                .put("apiKey", settings.ai.apiKey)
+                .put("model", settings.ai.model)
+                .put("targetLanguage", settings.ai.targetLanguage)
+                .put("styleInstruction", settings.ai.styleInstruction),
+        )
+        .put("dohUrl", settings.dohUrl)
+        .put("adblockEnabled", settings.adblockEnabled)
+        .put("activeProxyId", settings.activeProxyId ?: JSONObject.NULL)
+        .put("proxyEnabled", settings.proxyEnabled)
+
+    private fun decode(json: JSONObject): BrowserSettings {
+        val defaults = BrowserSettings()
+        val aiDefaults = AiSettings()
+        val aiJson = json.optJSONObject("ai")
+        val ai = if (aiJson == null) {
+            aiDefaults
+        } else {
+            AiSettings(
+                baseUrl = aiJson.stringOr("baseUrl", aiDefaults.baseUrl),
+                apiKey = aiJson.stringOr("apiKey", aiDefaults.apiKey),
+                model = aiJson.stringOr("model", aiDefaults.model),
+                targetLanguage = aiJson.stringOr("targetLanguage", aiDefaults.targetLanguage),
+                styleInstruction = aiJson.stringOr("styleInstruction", aiDefaults.styleInstruction),
+            )
+        }
+        val activeProxyId = if (json.isNull("activeProxyId")) null else json.stringOr("activeProxyId", "")
+        return BrowserSettings(
+            searchEngineId = json.stringOr("searchEngineId", defaults.searchEngineId),
+            ai = ai,
+            dohUrl = json.stringOr("dohUrl", defaults.dohUrl),
+            adblockEnabled = json.optBoolean("adblockEnabled", defaults.adblockEnabled),
+            activeProxyId = activeProxyId,
+            proxyEnabled = json.optBoolean("proxyEnabled", defaults.proxyEnabled),
+        )
+    }
+
+    private fun JSONObject.stringOr(name: String, default: String): String =
+        if (has(name) && !isNull(name)) optString(name, default) else default
+
+    companion object {
+        const val KEY = "browser_settings_v1"
+    }
+}
