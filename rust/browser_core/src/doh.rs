@@ -99,8 +99,8 @@ async fn query_bootstrap(server: &str, host: &str) -> Result<Vec<IpAddr>, DohErr
         .answers()
         .iter()
         .filter_map(|record| match record.data() {
-            Some(RData::A(ip)) => Some(IpAddr::V4(*ip)),
-            Some(RData::AAAA(ip)) => Some(IpAddr::V6(*ip)),
+            Some(RData::A(ip)) => Some(IpAddr::V4(**ip)),
+            Some(RData::AAAA(ip)) => Some(IpAddr::V6(**ip)),
             _ => None,
         })
         .collect())
