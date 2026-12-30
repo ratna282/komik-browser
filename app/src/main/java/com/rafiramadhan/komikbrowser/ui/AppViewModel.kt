@@ -13,6 +13,7 @@ import com.rafiramadhan.komikbrowser.browser.DownloadStore
 import com.rafiramadhan.komikbrowser.browser.HistoryEntry
 import com.rafiramadhan.komikbrowser.browser.HistoryStore
 import com.rafiramadhan.komikbrowser.browser.TabManager
+import com.rafiramadhan.komikbrowser.browser.TabStateCodec
 import com.rafiramadhan.komikbrowser.proxy.ProxyConfig
 import com.rafiramadhan.komikbrowser.proxy.ProxyStore
 import com.rafiramadhan.komikbrowser.proxy.ProxyTester
@@ -29,7 +30,6 @@ import com.rafiramadhan.komikbrowser.vpn.BrowserVpnService
 import com.rafiramadhan.komikbrowser.vpn.VpnManager
 import com.rafiramadhan.komikbrowser.vpn.VpnResolution
 import okhttp3.OkHttpClient
-import org.json.JSONArray
 
 class AppViewModel(
     val store: KeyValueStore,
@@ -66,7 +66,12 @@ class AppViewModel(
     val vpnManager: VpnManager? = appContext?.let { VpnManager(it) }
 
     fun start() {
-        browserController.start(restoredTabs())
+        val saved = TabStateCodec.decode(store.getString(TABS_V2_KEY))
+        if (saved.isNotEmpty()) {
+            browserController.startSaved(saved)
+        } else {
+            browserController.start(restoredTabs())
+        }
         refreshHistory()
         refreshDownloads()
     }
@@ -119,43 +124,15 @@ class AppViewModel(
     }
 
     fun onAppBackground() {
-        store.putString(TABS_KEY, encodeStringArray(tabManager.restorableNormalUrls()))
+        val restorable = tabManager.restorableNormalTabs()
+        store.putString(TABS_KEY, TabStateCodec.encodeUrls(restorable))
+        store.putString(TABS_V2_KEY, TabStateCodec.encode(restorable))
     }
 
-    private fun encodeStringArray(values: List<String>): String =
-        values.joinToString(prefix = "[", postfix = "]", separator = ",") { value ->
-            buildString {
-                append('"')
-                for (ch in value) {
-                    when (ch) {
-                        '"' -> append("\\\"")
-                        '\\' -> append("\\\\")
-                        '\n' -> append("\\n")
-                        '\r' -> append("\\r")
-                        '\t' -> append("\\t")
-                        else -> if (ch < ' ') append("\\u%04x".format(ch.code)) else append(ch)
-                    }
-                }
-                append('"')
-            }
-        }
-
-    fun restoredTabs(): List<String> {
-        val raw = store.getString(TABS_KEY) ?: return emptyList()
-        return runCatching {
-            val array = JSONArray(raw)
-            val result = mutableListOf<String>()
-            for (i in 0 until array.length()) {
-                val url = array.optString(i)
-                if (url.startsWith("http://") || url.startsWith("https://")) {
-                    result += url
-                }
-            }
-            result
-        }.getOrDefault(emptyList())
-    }
+    fun restoredTabs(): List<String> = TabStateCodec.decodeUrls(store.getString(TABS_KEY))
 
     companion object {
         const val TABS_KEY = "tabs_v1"
+        const val TABS_V2_KEY = "tabs_v2"
     }
 }

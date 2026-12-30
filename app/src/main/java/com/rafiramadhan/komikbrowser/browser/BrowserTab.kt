@@ -8,6 +8,9 @@ data class BrowserTab(
     val isLoading: Boolean = false,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
+    val openerTabId: String? = null,
+    val scrollY: Int = 0,
+    val content: String? = null,
 )
 
 data class TabState(

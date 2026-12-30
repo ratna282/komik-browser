@@ -15,17 +15,72 @@ class TabManager(private val idFactory: () -> String = { UUID.randomUUID().toStr
             return current.activeTabId ?: current.tabs.first().id
         }
         if (restoredNormalUrls.isEmpty()) return openTab()
-        val tabs = restoredNormalUrls.map { url -> BrowserTab(id = idFactory(), url = url) }
-        val active = tabs.last().id
-        _state.value = TabState(tabs = tabs, activeTabId = active)
-        return active
+        return startSaved(restoredNormalUrls.map { SavedTab(url = it, title = "Tab baru", scrollY = 0) })
     }
 
-    fun openTab(url: String? = null, isPrivate: Boolean = false): String {
-        val tab = BrowserTab(id = idFactory(), url = url, isPrivate = isPrivate)
+    fun startSaved(saved: List<SavedTab>): String {
+        val current = _state.value
+        if (current.tabs.isNotEmpty()) {
+            return current.activeTabId ?: current.tabs.first().id
+        }
+        if (saved.isEmpty()) return openTab()
+        val tabs = saved.map { item ->
+            BrowserTab(
+                id = idFactory(),
+                url = item.url,
+                title = item.title.ifBlank { "Tab baru" },
+                scrollY = item.scrollY.coerceAtLeast(0),
+            )
+        }
+        _state.value = TabState(tabs = tabs, activeTabId = tabs.last().id)
+        return tabs.last().id
+    }
+
+    fun openTab(url: String? = null, isPrivate: Boolean = false, openerTabId: String? = null): String {
+        val tab = BrowserTab(id = idFactory(), url = url, isPrivate = isPrivate, openerTabId = openerTabId)
         val current = _state.value
         _state.value = current.copy(tabs = current.tabs + tab, activeTabId = tab.id)
         return tab.id
+    }
+
+    fun duplicateTab(id: String): String? {
+        val current = _state.value
+        val index = current.tabs.indexOfFirst { it.id == id }
+        if (index < 0) return null
+        val source = current.tabs[index]
+        val copy = source.copy(
+            id = idFactory(),
+            isLoading = false,
+            canGoBack = false,
+            canGoForward = false,
+            scrollY = 0,
+        )
+        val tabs = current.tabs.toMutableList().apply { add(index + 1, copy) }
+        _state.value = TabState(tabs = tabs, activeTabId = copy.id)
+        return copy.id
+    }
+
+    fun restoreTab(tab: BrowserTab, index: Int): String {
+        val current = _state.value
+        if (current.tabs.any { it.id == tab.id }) {
+            selectTab(tab.id)
+            return tab.id
+        }
+        val tabs = current.tabs.toMutableList()
+        tabs.add(index.coerceIn(0, tabs.size), tab)
+        _state.value = TabState(tabs = tabs, activeTabId = tab.id)
+        return tab.id
+    }
+
+    fun replaceTabs(tabs: List<BrowserTab>, activeTabId: String?) {
+        _state.value = TabState(
+            tabs = tabs,
+            activeTabId = activeTabId ?: tabs.lastOrNull()?.id,
+        )
+    }
+
+    fun setScrollY(tabId: String, scrollY: Int) {
+        updateTab(tabId) { it.copy(scrollY = scrollY.coerceAtLeast(0)) }
     }
 
     fun closeTab(id: String): String? {
@@ -62,8 +117,8 @@ class TabManager(private val idFactory: () -> String = { UUID.randomUUID().toStr
         )
     }
 
-    fun restorableNormalUrls(): List<String> =
-        _state.value.tabs
-            .filter { !it.isPrivate && !it.url.isNullOrBlank() }
-            .mapNotNull { it.url }
+    fun restorableNormalTabs(): List<BrowserTab> =
+        _state.value.tabs.filter { !it.isPrivate && !it.url.isNullOrBlank() && it.content == null }
+
+    fun restorableNormalUrls(): List<String> = restorableNormalTabs().mapNotNull { it.url }
 }
