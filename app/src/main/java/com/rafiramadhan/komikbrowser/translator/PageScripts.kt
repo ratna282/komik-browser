@@ -115,6 +115,142 @@ object PageScripts {
         })()
     """.trimIndent()
 
+    fun preparePlainTextScript(contentType: String = ""): String {
+        val quotedType = org.json.JSONObject.quote(contentType.trim().lowercase())
+        return """
+            (function() {
+              try {
+                if (window.__kbPlainMode) {
+                  var existing = document.getElementById('kb-reader');
+                  if (existing) {
+                    var existingSpans = existing.querySelectorAll('span');
+                    window.__kbTrOriginal = {};
+                    for (var s = 0; s < existingSpans.length; s++) {
+                      existingSpans[s].setAttribute('data-kb-tr', String(s));
+                      var originalHtml = window.__kbPlainOriginals && window.__kbPlainOriginals[String(s)];
+                      window.__kbTrOriginal[String(s)] = originalHtml !== undefined ? originalHtml : existingSpans[s].innerHTML;
+                    }
+                  }
+                  return JSON.stringify(window.__kbPlainBlocks || []);
+                }
+                if (!document.body) return 'null';
+                var ct = $quotedType;
+                var children = document.body.children || [];
+                var pre = (children.length === 1 && children[0].tagName === 'PRE') ? children[0] : null;
+                var outsideText = false;
+                if (pre) {
+                  var nodes = document.body.childNodes || [];
+                  for (var n = 0; n < nodes.length; n++) {
+                    var node = nodes[n];
+                    if (node.nodeType === 3 && (node.textContent || '').replace(/\s+/g, '').length > 0) {
+                      outsideText = true;
+                    }
+                  }
+                }
+                var isPlain = ct.indexOf('text/plain') === 0 || (pre !== null && !outsideText);
+                if (!isPlain) return 'null';
+                var raw = pre ? pre.textContent : (document.body.innerText || document.body.textContent || '');
+                raw = raw.replace(/\r/g, '');
+                var lines = raw.split('\n');
+                var paras = [];
+                var current = [];
+                lines.forEach(function(line) {
+                  if (line.trim().length === 0) {
+                    if (current.length > 0) {
+                      paras.push(current.join('\n').trim());
+                      current = [];
+                    }
+                  } else {
+                    current.push(line);
+                  }
+                });
+                if (current.length > 0) paras.push(current.join('\n').trim());
+                paras = paras.filter(function(text) { return text.length > 0; });
+                window.__kbTrOriginal = {};
+                window.__kbPlainOriginals = {};
+                document.body.innerHTML = '';
+                var reader = document.createElement('div');
+                reader.id = 'kb-reader';
+                paras.forEach(function(text, index) {
+                  var span = document.createElement('span');
+                  span.setAttribute('data-kb-tr', String(index));
+                  span.textContent = text;
+                  window.__kbTrOriginal[String(index)] = span.innerHTML;
+                  window.__kbPlainOriginals[String(index)] = span.innerHTML;
+                  reader.appendChild(span);
+                });
+                document.body.appendChild(reader);
+                window.__kbPlainMode = true;
+                window.__kbPlainBlocks = paras;
+                return JSON.stringify(paras);
+              } catch (e) {
+                return 'null';
+              }
+            })()
+        """.trimIndent()
+    }
+
+    fun plainTextThemeScript(theme: String, zoomPercent: Int): String {
+        val quotedTheme = org.json.JSONObject.quote(theme.trim().lowercase())
+        val zoom = zoomPercent.coerceIn(50, 300)
+        return """
+            (function() {
+              try {
+                var theme = $quotedTheme;
+                var zoom = $zoom;
+                var themes = {
+                  default: { bg: '#ffffff', fg: '#1b1b1b' },
+                  sepia: { bg: '#f4ecd8', fg: '#5b4636' },
+                  dark: { bg: '#121212', fg: '#e8e8e8' }
+                };
+                var colors = themes[theme] || themes.default;
+                document.documentElement.style.background = colors.bg;
+                if (document.body) {
+                  document.body.style.background = colors.bg;
+                  document.body.style.color = colors.fg;
+                }
+                var reader = document.getElementById('kb-reader');
+                var root = reader || document.body;
+                if (root) {
+                  root.style.background = colors.bg;
+                  root.style.color = colors.fg;
+                }
+                var spans = document.querySelectorAll('#kb-reader [data-kb-tr]');
+                for (var i = 0; i < spans.length; i++) {
+                  spans[i].style.display = 'block';
+                  spans[i].style.margin = '0 0 1em 0';
+                  spans[i].style.fontSize = (zoom / 100 * 18) + 'px';
+                  spans[i].style.lineHeight = '1.6';
+                  spans[i].style.fontFamily = 'serif';
+                }
+                return true;
+              } catch (e) {
+                return false;
+              }
+            })()
+        """.trimIndent()
+    }
+
+    fun parsePlainText(raw: String?): List<String>? {
+        val direct = raw?.trim()
+        if (direct.isNullOrEmpty() || direct == "null") return null
+        val decoded = decode(raw) ?: return null
+        val trimmed = decoded.trim()
+        if (trimmed.isEmpty() || trimmed == "null") return null
+        if (!trimmed.startsWith("[")) return null
+        return try {
+            val array = JSONArray(trimmed)
+            val result = mutableListOf<String>()
+            for (i in 0 until array.length()) {
+                val text = array.optString(i, "").trim()
+                if (text.isNotEmpty()) result += text
+            }
+            result
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     fun collectImagesScript(): String = """
         (function() {
           try {

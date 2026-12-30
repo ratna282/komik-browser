@@ -31,6 +31,8 @@ class PageTranslationControllerTest {
         var imageError: Exception? = null
         var imageGate: CompletableDeferred<Unit>? = null
         val pageCalls = mutableListOf<Pair<AiSettings, List<String>>>()
+        val pageResults = ArrayDeque<List<String?>>()
+        val translationsDuringCalls = mutableListOf<List<PageTextTranslation>?>()
         var loadingDuringPageCall: Boolean? = null
         var loadingDuringImageCall: Boolean? = null
         var controller: PageTranslationController? = null
@@ -54,10 +56,11 @@ class PageTranslationControllerTest {
 
         override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
             pageCalls += settings to blocks
+            translationsDuringCalls += controller?.state?.value?.translations
             loadingDuringPageCall = controller?.state?.value?.isLoading
             pageGate?.await()
             pageError?.let { throw it }
-            return pageResult
+            return if (pageResults.isNotEmpty()) pageResults.removeFirst() else pageResult
         }
     }
 
@@ -83,8 +86,8 @@ class PageTranslationControllerTest {
     private val gateway = FakeGateway()
     private val loader = FakeImageLoader()
 
-    private fun TestScope.newController(): PageTranslationController =
-        PageTranslationController(this, settingsStore, gateway, loader).also { gateway.controller = it }
+    private fun TestScope.newController(cache: TranslationCache? = null): PageTranslationController =
+        PageTranslationController(this, settingsStore, gateway, loader, cache).also { gateway.controller = it }
 
     @Test fun translateTextWithEmptyBlocksShowsErrorWithoutCallingGateway() = runTest {
         val controller = newController()
@@ -238,5 +241,212 @@ class PageTranslationControllerTest {
         assertEquals("HTTP 401: invalid api key", controller.state.value.error)
         assertNull(controller.state.value.imageResult)
         assertFalse(controller.state.value.isLoading)
+    }
+
+    @Test fun translateTextBatchesOverFortyBlocksAndReportsProgress() = runTest {
+        val controller = newController()
+        val blocks = (0 until 45).map { "Teks $it" }
+        controller.onTextBlocks(blocks)
+        gateway.pageResults.add(List(40) { "EN-$it" })
+        gateway.pageResults.add(List(5) { "EN-${it + 40}" })
+
+        controller.translateText()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(2, gateway.pageCalls.size)
+        assertEquals(40, gateway.pageCalls[0].second.size)
+        assertEquals(blocks.take(40), gateway.pageCalls[0].second)
+        assertEquals(5, gateway.pageCalls[1].second.size)
+        assertEquals(blocks.drop(40), gateway.pageCalls[1].second)
+        assertEquals(2, state.progressTotal)
+        assertEquals(2, state.progressChunk)
+        assertEquals((0 until 45).toList(), state.translations!!.map { it.index })
+        assertEquals("EN-44", state.translations!!.last().translated)
+        assertFalse(state.applied)
+        assertNull(state.error)
+        assertFalse(state.isLoading)
+    }
+
+    @Test fun translateTextSplitsByCharacterLimitAndLongBlock() = runTest {
+        val controller = newController()
+        val longBlock = "x".repeat(4000)
+        val blocks = listOf("a".repeat(2000), "b".repeat(2000), longBlock)
+        controller.onTextBlocks(blocks)
+        gateway.pageResults.add(listOf("A"))
+        gateway.pageResults.add(listOf("B"))
+        gateway.pageResults.add(listOf("X"))
+
+        controller.translateText()
+        advanceUntilIdle()
+
+        assertEquals(3, gateway.pageCalls.size)
+        assertEquals(listOf(listOf("a".repeat(2000))), gateway.pageCalls.map { it.second }.take(1))
+        assertEquals(listOf("b".repeat(2000)), gateway.pageCalls[1].second)
+        assertEquals(listOf(longBlock), gateway.pageCalls[2].second)
+        assertEquals(listOf(0, 1, 2), controller.state.value.translations!!.map { it.index })
+        assertEquals(3, controller.state.value.progressTotal)
+    }
+
+    @Test fun partialBatchResultIsAppliedBeforeNextBatch() = runTest {
+        val controller = newController()
+        val blocks = (0 until 41).map { "B$it" }
+        controller.onTextBlocks(blocks)
+        gateway.pageResults.add(List(40) { if (it == 0) "Pertama" else null })
+        gateway.pageResults.add(listOf("Terakhir"))
+
+        controller.translateText()
+        advanceUntilIdle()
+
+        val partialDuringSecondCall = gateway.translationsDuringCalls[1]!!
+        assertEquals(listOf(0), partialDuringSecondCall.map { it.index })
+        assertEquals("Pertama", partialDuringSecondCall.single().translated)
+
+        val state = controller.state.value
+        assertEquals(listOf(0, 40), state.translations!!.map { it.index })
+        assertEquals("Terakhir", state.translations!!.last().translated)
+        assertFalse(state.applied)
+        assertNull(state.error)
+    }
+
+    @Test fun errorInSecondBatchKeepsFirstBatchAndReportsError() = runTest {
+        val controller = newController()
+        val blocks = (0 until 45).map { "B$it" }
+        controller.onTextBlocks(blocks)
+        val failingGateway = object : AiGateway by gateway {
+            var call = 0
+            override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
+                call++
+                if (call == 1) return List(blocks.size) { "OK-$it" }
+                throw AiException("HTTP 500: batch gagal")
+            }
+        }
+        val failing = PageTranslationController(this, settingsStore, failingGateway, loader)
+        failing.onTextBlocks(blocks)
+
+        failing.translateText()
+        advanceUntilIdle()
+
+        val state = failing.state.value
+        assertEquals("HTTP 500: batch gagal", state.error)
+        assertEquals((0 until 40).toList(), state.translations!!.map { it.index })
+        assertFalse(state.isLoading)
+    }
+
+    @Test fun restoreCancelsInFlightTranslation() = runTest {
+        val controller = newController()
+        val gate = CompletableDeferred<Unit>()
+        gateway.pageGate = gate
+        gateway.pageResult = listOf("Nanti")
+        controller.onTextBlocks(listOf("Tunggu"))
+
+        controller.translateText()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isLoading)
+
+        controller.restore()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(controller.state.value.translations)
+        assertFalse(controller.state.value.isLoading)
+        assertNull(controller.state.value.error)
+    }
+
+    @Test fun modeChangeCancelsInFlightTranslation() = runTest {
+        val controller = newController()
+        val gate = CompletableDeferred<Unit>()
+        gateway.pageGate = gate
+        gateway.pageResult = listOf("Nanti")
+        controller.onTextBlocks(listOf("Tunggu"))
+
+        controller.translateText()
+        advanceUntilIdle()
+        controller.setMode(PageTranslationMode.IMAGE)
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        assertNull(controller.state.value.translations)
+        assertFalse(controller.state.value.isLoading)
+        assertEquals(PageTranslationMode.IMAGE, controller.state.value.mode)
+    }
+
+    @Test fun cacheSkipsGatewayAndSuppliesAllTranslations() = runTest {
+        settingsStore.save(BrowserSettings(ai = AiSettings(targetLanguage = "id", styleInstruction = "santai")))
+        val cache = TranslationCache()
+        val blocks = listOf("Halo", "Dunia")
+        cache.putText(cache.textKey("Halo", "id", "santai"), "Hello")
+        cache.putText(cache.textKey("Dunia", "id", "santai"), "World")
+        val controller = newController(cache)
+        controller.onTextBlocks(blocks)
+
+        controller.translateText()
+        advanceUntilIdle()
+
+        assertTrue(gateway.pageCalls.isEmpty())
+        assertEquals(listOf("Hello", "World"), controller.state.value.translations!!.map { it.translated })
+        assertNull(controller.state.value.error)
+        assertFalse(controller.state.value.isLoading)
+    }
+
+    @Test fun cacheOnlyRequestsMissingBlocksAndStoresNewResults() = runTest {
+        settingsStore.save(BrowserSettings(ai = AiSettings(targetLanguage = "id", styleInstruction = "")))
+        val cache = TranslationCache()
+        cache.putText(cache.textKey("Halo", "id", ""), "Hello")
+        gateway.pageResult = listOf("World")
+        val controller = newController(cache)
+        controller.onTextBlocks(listOf("Halo", "Dunia"))
+
+        controller.translateText()
+        advanceUntilIdle()
+
+        assertEquals(listOf("Dunia"), gateway.pageCalls.single().second)
+        val state = controller.state.value
+        assertEquals(listOf(0, 1), state.translations!!.map { it.index })
+        assertEquals("Hello", state.translations!![0].translated)
+        assertEquals("World", state.translations!![1].translated)
+        assertEquals("World", cache.getText(cache.textKey("Dunia", "id", "")))
+
+        val secondGateway = FakeGateway()
+        val second = PageTranslationController(this, settingsStore, secondGateway, loader, cache)
+        second.onTextBlocks(listOf("Halo", "Dunia"))
+        second.translateText()
+        advanceUntilIdle()
+        assertTrue(secondGateway.pageCalls.isEmpty())
+        assertEquals(2, second.state.value.translations!!.size)
+    }
+
+    @Test fun plainTextReaderThemeAndZoomState() = runTest {
+        val controller = newController()
+        assertFalse(controller.state.value.isPlainText)
+        assertEquals("default", controller.state.value.readerTheme)
+        assertEquals(100, controller.state.value.readerZoom)
+
+        controller.onTextBlocks(listOf("Paragraf"), plainText = true)
+        assertTrue(controller.state.value.isPlainText)
+        controller.setReaderTheme("dark")
+        controller.setReaderZoom(130)
+        assertEquals("dark", controller.state.value.readerTheme)
+        assertEquals(130, controller.state.value.readerZoom)
+
+        controller.setReaderZoom(20)
+        assertEquals(80, controller.state.value.readerZoom)
+        controller.setReaderZoom(999)
+        assertEquals(200, controller.state.value.readerZoom)
+        controller.setReaderTheme("tidak-ada")
+        assertEquals("default", controller.state.value.readerTheme)
+
+        controller.onTextBlocks(listOf("Paragraf"), plainText = true)
+        assertEquals("default", controller.state.value.readerTheme)
+        assertEquals(200, controller.state.value.readerZoom)
+
+        controller.setReaderTheme("sepia")
+        controller.setReaderZoom(150)
+        controller.onTextBlocks(listOf("Paragraf lain"), plainText = true)
+        assertEquals("sepia", controller.state.value.readerTheme)
+        assertEquals(150, controller.state.value.readerZoom)
+
+        controller.onTextBlocks(listOf("Web"), plainText = false)
+        assertFalse(controller.state.value.isPlainText)
     }
 }

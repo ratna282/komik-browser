@@ -26,13 +26,13 @@ interface AiGateway {
     suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?>
 }
 
-data class PageImage(val src: String, val width: Int, val height: Int)
+data class PageImage(val src: String, val width: Int, val height: Int, val visible: Boolean = true)
 
 class PageImageBytes(val bytes: ByteArray, val mimeType: String)
 
 data class PageTextTranslation(val index: Int, val original: String, val translated: String)
 
-enum class PageTranslationMode { TEXT, IMAGE }
+enum class PageTranslationMode { TEXT, IMAGE, ALL }
 
 data class PageTranslationState(
     val mode: PageTranslationMode = PageTranslationMode.TEXT,
@@ -45,6 +45,17 @@ data class PageTranslationState(
     val selectedImageBytes: PageImageBytes? = null,
     val imageResult: List<TranslationBlock>? = null,
     val applied: Boolean = false,
+    val isPlainText: Boolean = false,
+    val readerTheme: String = "default",
+    val readerZoom: Int = 100,
+    val progressChunk: Int = 0,
+    val progressTotal: Int = 0,
+    val imageItems: List<PageImageItem> = emptyList(),
+    val imageBatchRunning: Boolean = false,
+    val imageProgressTotal: Int = 0,
+    val imageProgressDone: Int = 0,
+    val imageProgressFailed: Int = 0,
+    val visibleOnly: Boolean = true,
 )
 
 data class TranslatorUiState(
@@ -60,4 +71,14 @@ data class TranslatorUiState(
     val connectionMessage: String? = null,
     val connectionOk: Boolean = false,
     val connectionLatencyMs: Long? = null,
+)
+
+enum class ImageItemStatus { PENDING, TRANSLATING, DONE, NO_TEXT, ERROR }
+
+data class PageImageItem(
+    val index: Int,
+    val image: PageImage,
+    val status: ImageItemStatus = ImageItemStatus.PENDING,
+    val blocks: List<TranslationBlock> = emptyList(),
+    val error: String? = null,
 )

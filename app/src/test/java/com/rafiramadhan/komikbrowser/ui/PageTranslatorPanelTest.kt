@@ -108,6 +108,8 @@ class PageTranslatorPanelTest {
         onRestore: () -> Unit = { controller.restore() },
         onSelectImage: (PageImage) -> Unit = { controller.selectImage(it) },
         onModeChange: (PageTranslationMode) -> Unit = { controller.setMode(it) },
+        onThemeChange: (String) -> Unit = { controller.setReaderTheme(it) },
+        onZoomChange: (Int) -> Unit = { controller.setReaderZoom(it) },
     ) {
         compose.setContent {
             KomikBrowserTheme {
@@ -118,6 +120,8 @@ class PageTranslatorPanelTest {
                     onRestore = onRestore,
                     onSelectImage = onSelectImage,
                     onModeChange = onModeChange,
+                    onThemeChange = onThemeChange,
+                    onZoomChange = onZoomChange,
                 )
             }
         }
@@ -227,6 +231,58 @@ class PageTranslatorPanelTest {
 
         assertTrue(closed)
         assertEquals(listOf(PageTranslationMode.IMAGE), modes)
+    }
+
+    @Test fun plainTextShowsReaderChipsThemesAndZoomControls() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Satu", "Dua"), plainText = true)
+        compose.setContent {
+            KomikBrowserTheme {
+                PageTranslatorPanel(
+                    controller = controller,
+                    onClose = {},
+                    onTranslateText = { controller.translateText() },
+                    onRestore = { controller.restore() },
+                    onSelectImage = { controller.selectImage(it) },
+                    onModeChange = { controller.setMode(it) },
+                    onThemeChange = { controller.setReaderTheme(it) },
+                    onZoomChange = { controller.setReaderZoom(it) },
+                )
+            }
+        }
+
+        compose.onNodeWithText(".txt").assertExists()
+        compose.onNodeWithText("Halaman teks").assertExists()
+        compose.onNodeWithTag("txt-theme-default").assertExists()
+        compose.onNodeWithTag("txt-theme-sepia").performClick()
+        compose.onNodeWithTag("txt-theme-dark").performClick()
+        compose.waitForIdle()
+        assertEquals("dark", controller.state.value.readerTheme)
+
+        compose.onNodeWithTag("txt-zoom-in").performClick()
+        compose.waitForIdle()
+        assertEquals(110, controller.state.value.readerZoom)
+        compose.onNodeWithText("110%").assertExists()
+        compose.onNodeWithTag("txt-zoom-out").performClick()
+        compose.waitForIdle()
+        assertEquals(100, controller.state.value.readerZoom)
+        compose.onNodeWithText("100%").assertExists()
+    }
+
+    @Test fun allModeShowsTextAndImageSections() {
+        val controller = newController()
+        controller.setMode(PageTranslationMode.ALL)
+        controller.onTextBlocks(listOf("Halo"))
+        controller.onImages(listOf(PageImage("https://s.test/a.png", 800, 1200)))
+
+        showPanel(controller)
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-translate").assertExists()
+        compose.onNodeWithTag("page-translator-image-visible-toggle").assertExists()
+        compose.onNodeWithTag("page-translator-image-translate-visible").assertExists()
+        compose.onNodeWithTag("page-translator-image-translate-all").assertExists()
+        compose.onNodeWithTag("page-translator-image-0").assertExists()
     }
 
     private companion object {

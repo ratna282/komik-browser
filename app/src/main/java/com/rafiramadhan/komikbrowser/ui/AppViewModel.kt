@@ -7,6 +7,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
+import com.rafiramadhan.komikbrowser.adblock.AdblockException
+import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
+import com.rafiramadhan.komikbrowser.adblock.DohDnsResolver
 import com.rafiramadhan.komikbrowser.browser.Bookmark
 import com.rafiramadhan.komikbrowser.browser.BookmarkStore
 import com.rafiramadhan.komikbrowser.browser.BrowserController
@@ -29,12 +33,16 @@ import com.rafiramadhan.komikbrowser.translator.AiClient
 import com.rafiramadhan.komikbrowser.translator.AiGateway
 import com.rafiramadhan.komikbrowser.translator.PageImageLoader
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
+import com.rafiramadhan.komikbrowser.translator.TranslationCache
 import com.rafiramadhan.komikbrowser.translator.ProtectedSocketFactory
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
 import com.rafiramadhan.komikbrowser.vpn.BrowserVpnService
 import com.rafiramadhan.komikbrowser.vpn.VpnManager
 import com.rafiramadhan.komikbrowser.vpn.VpnResolution
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
+import okhttp3.Request
 
 class AppViewModel(
     val store: KeyValueStore,
@@ -63,7 +71,14 @@ class AppViewModel(
         .build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
-    val pageImageLoader = PageImageLoader(httpClient)
+    val dnsAdblockController = AdblockDnsController(
+        scope = viewModelScope,
+        storage = DnsAdblockStorage(store),
+        resolver = DohDnsResolver(httpClient),
+        aiBaseUrlProvider = { settingsStore.load().ai.baseUrl },
+        fetchList = { url -> fetchFilterList(url) },
+    )
+    val pageImageLoader = PageImageLoader(httpClient) { host -> dnsAdblockController.isHostBlocked(host) }
     val pageTranslatorController = PageTranslationController(
         viewModelScope,
         settingsStore,
@@ -118,6 +133,17 @@ class AppViewModel(
         refreshProxies()
         if (settings.activeProxyId == id) {
             updateSettings(settings.copy(activeProxyId = null, proxyEnabled = false))
+        }
+    }
+
+    private suspend fun fetchFilterList(url: String): String = withContext(Dispatchers.IO) {
+        val request = runCatching { Request.Builder().url(url).get().build() }.getOrNull()
+            ?: throw AdblockException("URL daftar filter tidak valid.")
+        httpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw AdblockException("Gagal mengambil daftar filter: HTTP ${response.code}")
+            val body = response.body?.string().orEmpty()
+            if (body.length > MAX_FILTER_LIST_CHARS) throw AdblockException("Daftar filter terlalu besar.")
+            body
         }
     }
 
@@ -181,5 +207,6 @@ class AppViewModel(
     companion object {
         const val TABS_KEY = "tabs_v1"
         const val TABS_V2_KEY = "tabs_v2"
+        const val MAX_FILTER_LIST_CHARS = 5 * 1024 * 1024
     }
 }

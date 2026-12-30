@@ -18,6 +18,7 @@ import android.webkit.SslErrorHandler
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -75,6 +76,8 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
+import com.rafiramadhan.komikbrowser.adblock.AdblockDnsState
 import com.rafiramadhan.komikbrowser.browser.BackAction
 import com.rafiramadhan.komikbrowser.browser.BackActionResolver
 import com.rafiramadhan.komikbrowser.browser.BackInputs
@@ -102,6 +105,7 @@ import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
 import com.rafiramadhan.komikbrowser.ui.browser.TabSwitcherSheet
 import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
 import kotlinx.coroutines.launch
+import java.io.ByteArrayInputStream
 
 internal const val CONTENT_MARKER_PREFIX = "content:"
 internal const val MAX_LIVE_WEBVIEWS = 3
@@ -122,9 +126,11 @@ fun BrowserScreen(
     onOpenBrowserSettings: () -> Unit = {},
     onSettingsChange: (BrowserSettings) -> Unit = {},
     onToggleBookmark: (String, String) -> Unit = { _, _ -> },
+    adblock: AdblockDnsController? = null,
 ) {
     val state by controller.tabs.collectAsState()
     val pageState by pageTranslator.state.collectAsState()
+    val adblockState by (adblock?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(AdblockDnsState()) }).collectAsState()
     val activeTab = state.activeTab
     val engine = SearchEngines.byId(settings.searchEngineId)
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -172,6 +178,9 @@ fun BrowserScreen(
     }
 
     fun activeWebView(): WebView? = activeTab?.id?.let { webViews[it] }
+
+    fun hostOf(url: String?): String? =
+        url?.let { runCatching { Uri.parse(it).host }.getOrNull() }?.lowercase()
 
     fun showMessage(message: String) {
         scope.launch { snackbarHostState?.showSnackbar(message) }
@@ -311,14 +320,27 @@ fun BrowserScreen(
         controller.navigate(tab.id, resolved)
     }
 
+    fun applyReaderTheme(theme: String, zoom: Int) {
+        activeWebView()?.evaluateJavascript(PageScripts.plainTextThemeScript(theme, zoom)) { }
+    }
+
     fun collectPageText() {
         val view = activeWebView()
         if (view == null) {
             pageTranslator.onTextBlocks(emptyList())
             return
         }
-        view.evaluateJavascript(PageScripts.collectTextScript()) { raw ->
-            pageTranslator.onTextBlocks(PageScripts.parseTextBlocks(raw))
+        view.evaluateJavascript(PageScripts.preparePlainTextScript()) { raw ->
+            val plain = PageScripts.parsePlainText(raw)
+            if (plain != null) {
+                pageTranslator.onTextBlocks(plain, plainText = true)
+                val current = pageTranslator.state.value
+                applyReaderTheme(current.readerTheme, current.readerZoom)
+            } else {
+                view.evaluateJavascript(PageScripts.collectTextScript()) { textRaw ->
+                    pageTranslator.onTextBlocks(PageScripts.parseTextBlocks(textRaw))
+                }
+            }
         }
     }
 
@@ -345,6 +367,10 @@ fun BrowserScreen(
         when (mode) {
             PageTranslationMode.TEXT -> collectPageText()
             PageTranslationMode.IMAGE -> collectPageImages()
+            PageTranslationMode.ALL -> {
+                collectPageText()
+                collectPageImages()
+            }
         }
     }
 
@@ -471,9 +497,33 @@ fun BrowserScreen(
         view.webViewClient = object : WebViewClient() {
             private fun handle(v: WebView, url: String): Boolean {
                 if (BrowserLinks.isExternalScheme(url)) return openExternal(url)
-                if (WebViewPolicy.isAllowedNavigation(url)) return false
+                if (WebViewPolicy.isAllowedNavigation(url)) {
+                    val host = hostOf(url)
+                    if (adblock != null && host != null && adblock.isHostBlocked(host)) {
+                        showMessage("Situs diblokir oleh pengaturan adblock.")
+                        return true
+                    }
+                    return false
+                }
                 showMessage("Tautan tidak didukung.")
                 return true
+            }
+
+            override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
+                val adblockController = adblock ?: return null
+                val host = request.url?.host ?: return null
+                val pageHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
+                if (host.equals(pageHost, ignoreCase = true)) return null
+                if (!adblockController.shouldBlockSync(host, pageHost)) return null
+                adblockController.onRequestBlocked()
+                return WebResourceResponse(
+                    "text/plain",
+                    "utf-8",
+                    204,
+                    "No Content",
+                    emptyMap(),
+                    ByteArrayInputStream(ByteArray(0)),
+                )
             }
 
             override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean = handle(v, url)
@@ -632,6 +682,18 @@ fun BrowserScreen(
                     modifier = Modifier.testTag("menu-find-in-page"),
                 )
                 DropdownMenuItem(
+                    text = {
+                        val host = hostOf(activeTab?.url)
+                        val allowed = host != null && adblock?.isWhitelisted(host) == true
+                        Text(if (allowed) "Blokir iklan di situs ini" else "Izinkan situs ini (adblock)")
+                    },
+                    onClick = {
+                        menuOpen = false
+                        hostOf(activeTab?.url)?.let { host -> adblock?.toggleSiteWhitelist(host) }
+                    },
+                    modifier = Modifier.testTag("menu-toggle-adblock"),
+                )
+                DropdownMenuItem(
                     text = { Text(if (settings.desktopMode) "Matikan situs desktop" else "Situs desktop") },
                     onClick = {
                         menuOpen = false
@@ -694,6 +756,20 @@ fun BrowserScreen(
                     modifier = Modifier.testTag("menu-browser-settings"),
                 )
 
+            }
+        }
+
+        if (adblockState.config.enabled && !adblockState.dnsHealthy) {
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer,
+                modifier = Modifier.fillMaxWidth().testTag("adblock-warning"),
+            ) {
+                Text(
+                    "DNS Adblock gagal dihubungi. Mode longgar aktif: iklan mungkin lolos.",
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onErrorContainer,
+                )
             }
         }
 
@@ -792,6 +868,16 @@ fun BrowserScreen(
                     onRestore = {
                         activeWebView()?.evaluateJavascript(PageScripts.restoreTextScript()) { }
                         pageTranslator.restore()
+                    },
+                    onThemeChange = { theme ->
+                        pageTranslator.setReaderTheme(theme)
+                        val current = pageTranslator.state.value
+                        applyReaderTheme(current.readerTheme, current.readerZoom)
+                    },
+                    onZoomChange = { zoom ->
+                        pageTranslator.setReaderZoom(zoom)
+                        val current = pageTranslator.state.value
+                        applyReaderTheme(current.readerTheme, current.readerZoom)
                     },
                     onSelectImage = { image ->
                         val view = activeWebView()

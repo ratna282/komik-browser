@@ -6,7 +6,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.IOException
 
-open class PageImageLoader(private val httpClient: OkHttpClient) {
+open class PageImageLoader(
+    private val httpClient: OkHttpClient,
+    private val hostBlocker: (String) -> Boolean = { false },
+) {
     open suspend fun load(
         url: String,
         referer: String?,
@@ -15,6 +18,9 @@ open class PageImageLoader(private val httpClient: OkHttpClient) {
     ): PageImageBytes = withContext(Dispatchers.IO) {
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw AiException(ERROR_MESSAGE)
+        }
+        if (hostBlocker(hostOf(url))) {
+            throw AiException(BLOCKED_MESSAGE)
         }
         val request = try {
             Request.Builder().url(url).get().apply {
@@ -62,8 +68,12 @@ open class PageImageLoader(private val httpClient: OkHttpClient) {
         else -> "image/jpeg"
     }
 
+    private fun hostOf(url: String): String =
+        runCatching { java.net.URI(url).host }.getOrNull().orEmpty().lowercase()
+
     companion object {
         const val MAX_BYTES = 15 * 1024 * 1024
         const val ERROR_MESSAGE = "Gagal mengunduh gambar halaman."
+        const val BLOCKED_MESSAGE = "Gambar diblokir oleh pengaturan adblock."
     }
 }

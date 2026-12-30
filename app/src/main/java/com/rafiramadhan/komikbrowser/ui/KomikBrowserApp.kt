@@ -44,6 +44,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.rafiramadhan.komikbrowser.ui.adblock.AdblockDnsSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BookmarksScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.onboarding.UblockDnsOnboardingScreen
@@ -197,6 +198,17 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     onSyncVpn = { handleVpnResolution(viewModel.syncVpn()) },
                     tester = viewModel.proxyTester,
                 )
+                "adblock-dns" -> Column(Modifier.fillMaxSize()) {
+                    TopAppBar(
+                        title = { Text("Adblock & DNS") },
+                        navigationIcon = {
+                            IconButton(onClick = { navigateBack() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                            }
+                        },
+                    )
+                    AdblockDnsSettingsScreen(controller = viewModel.dnsAdblockController)
+                }
                 "bookmarks" -> Column(Modifier.fillMaxSize()) {
                     TopAppBar(
                         title = { Text("Bookmark") },
@@ -275,6 +287,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         onOpenBrowserSettings = { navigateTo("browser-settings") },
                         onSettingsChange = { next -> viewModel.updateSettings(next) },
                         onToggleBookmark = { url, title -> viewModel.toggleBookmark(url, title) },
+                        adblock = viewModel.dnsAdblockController,
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(

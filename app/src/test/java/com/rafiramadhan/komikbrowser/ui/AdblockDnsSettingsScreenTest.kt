@@ -1,0 +1,113 @@
+package com.rafiramadhan.komikbrowser.ui
+
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
+import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
+import com.rafiramadhan.komikbrowser.adblock.DohLookup
+import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
+import com.rafiramadhan.komikbrowser.ui.adblock.AdblockDnsSettingsScreen
+import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class AdblockDnsSettingsScreenTest {
+    @get:Rule val compose = createComposeRule()
+
+    private lateinit var storage: DnsAdblockStorage
+
+    private fun launch(): AdblockDnsController {
+        storage = DnsAdblockStorage(InMemoryKeyValueStore())
+        val controller = AdblockDnsController(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            storage = storage,
+            aiBaseUrlProvider = { "https://ai.test/v1" },
+            fetchList = { "||iklan.test^\n||ads.test^" },
+            lookupFn = { _, _ -> DohLookup(blocked = false, addresses = listOf("1.2.3.4"), ttlSeconds = 60) },
+        )
+        compose.setContent { KomikBrowserTheme { AdblockDnsSettingsScreen(controller = controller) } }
+        return controller
+    }
+
+    @Test fun saveAndUseEnablesToggleAndPersists() {
+        launch()
+        compose.onNodeWithTag("adblock-enable-toggle").assertIsOff()
+
+        compose.onNodeWithTag("adblock-doh-url").performTextReplacement("https://dns.test/q")
+        compose.onNodeWithTag("adblock-filters").performScrollTo().performTextReplacement("||iklan.test^")
+        compose.onNodeWithTag("adblock-save-use").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertTrue(storage.loadConfig().enabled)
+        assertEquals("https://dns.test/q", storage.loadConfig().dohUrl)
+        assertEquals("||iklan.test^", storage.loadConfig().filterText)
+        compose.onNodeWithTag("adblock-enable-toggle").assertIsOn()
+        compose.onNodeWithText("Pengaturan adblock disimpan.").assertExists()
+    }
+
+    @Test fun invalidDohUrlShowsErrorWithoutSaving() {
+        launch()
+        compose.onNodeWithTag("adblock-doh-url").performTextReplacement("tls://dns.test")
+        compose.onNodeWithTag("adblock-save").performClick()
+        compose.waitForIdle()
+
+        assertEquals("", storage.loadConfig().dohUrl)
+        compose.onNodeWithTag("adblock-message").assertExists()
+        compose.onNodeWithText("DNS-over-TLS", substring = true).assertExists()
+    }
+
+    @Test fun testDnsShowsLatencyMessage() {
+        launch()
+        compose.onNodeWithTag("adblock-doh-url").performTextReplacement("https://dns.test/q")
+        compose.onNodeWithTag("adblock-test").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("adblock-message").assertExists()
+        compose.onNodeWithText("DNS terhubung", substring = true).assertExists()
+    }
+
+    @Test fun strictTogglePersistsAndCounterAndWhitelistRender() {
+        val controller = launch()
+        compose.onNodeWithTag("adblock-strict-toggle").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(storage.loadConfig().strictMode)
+
+        controller.onRequestBlocked()
+        controller.onRequestBlocked()
+        controller.toggleSiteWhitelist("situs.test")
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Iklan diblokir: 2").assertExists()
+        compose.onNodeWithTag("adblock-whitelist-remove-situs.test").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(storage.whitelist().isEmpty())
+    }
+
+    @Test fun updateFiltersFetchesFromUrl() {
+        launch()
+        compose.onNodeWithTag("adblock-filter-url").performScrollTo().performTextReplacement("https://list.test/hosts.txt")
+        compose.onNodeWithTag("adblock-update-filters").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals("||iklan.test^\n||ads.test^", storage.loadConfig().filterText)
+        compose.onNodeWithText("Daftar filter diperbarui (2 baris).", substring = true).assertExists()
+    }
+}
