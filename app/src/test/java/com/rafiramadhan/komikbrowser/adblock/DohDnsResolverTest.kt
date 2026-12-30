@@ -16,6 +16,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -36,7 +37,30 @@ class DohDnsResolverTest {
 
     private fun url() = server.url("/dns-query").toString()
 
+    private fun wireResponse(host: String, ip: ByteArray?, ttl: Long = 30L, rcode: Int = 0): ByteArray {
+        val out = ByteArrayOutputStream()
+        fun u16(v: Int) { out.write((v shr 8) and 0xFF); out.write(v and 0xFF) }
+        fun u32(v: Long) { out.write(((v shr 24) and 0xFF).toInt()); out.write(((v shr 16) and 0xFF).toInt()); out.write(((v shr 8) and 0xFF).toInt()); out.write((v and 0xFF).toInt()) }
+        u16(0x1234)
+        u16(0x8180 or rcode)
+        u16(1)
+        u16(if (ip == null) 0 else 1)
+        u16(0); u16(0)
+        for (label in host.split('.')) { out.write(label.length); out.write(label.toByteArray(Charsets.UTF_8)) }
+        out.write(0); u16(1); u16(1)
+        if (ip != null) {
+            u16(0xC00C); u16(1); u16(1); u32(ttl); u16(ip.size); out.write(ip)
+        }
+        return out.toByteArray()
+    }
+
+    private fun wireOk(host: String, ip: ByteArray?, ttl: Long = 30L) =
+        MockResponse().setResponseCode(200)
+            .setHeader("Content-Type", "application/dns-message")
+            .setBody(okio.Buffer().write(wireResponse(host, ip, ttl)))
+
     @Test fun resolvesAddressesSendsJsonAcceptAndCachesWithinTtl() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"Status":0,"Answer":[{"name":"a.test.","type":1,"TTL":30,"data":"93.184.216.34"}]}""",
@@ -49,6 +73,9 @@ class DohDnsResolverTest {
         assertEquals(listOf("93.184.216.34"), first.addresses)
         assertEquals(30L, first.ttlSeconds)
 
+        val wireRequest: RecordedRequest = server.takeRequest()
+        assertEquals("POST", wireRequest.method)
+        assertEquals("application/dns-message", wireRequest.getHeader("Content-Type"))
         val request: RecordedRequest = server.takeRequest()
         assertEquals("/dns-query?name=a.test&type=A", request.path)
         assertEquals("application/dns-json", request.getHeader("Accept"))
@@ -56,9 +83,10 @@ class DohDnsResolverTest {
         now += 29_000L
         val cached = resolver.lookup(url(), "a.test")
         assertEquals(first, cached)
-        assertEquals(1, server.requestCount)
+        assertEquals(2, server.requestCount)
 
         now += 2_000L
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"Status":0,"Answer":[{"name":"a.test.","type":1,"TTL":60,"data":"1.2.3.4"}]}""",
@@ -66,14 +94,51 @@ class DohDnsResolverTest {
         )
         val refreshed = resolver.lookup(url(), "a.test")
         assertEquals(listOf("1.2.3.4"), refreshed.addresses)
+        assertEquals(4, server.requestCount)
+    }
+
+    @Test fun wireFormatPostPreservesProfilePathAndParsesAnswer() = runBlocking {
+        server.enqueue(wireOk("a.test", byteArrayOf(93, -72, -40, 34), ttl = 30L))
+        val resolver = resolver()
+
+        val result = resolver.lookup(server.url("/profile-123").toString(), "a.test")
+
+        assertFalse(result.blocked)
+        assertEquals(listOf("93.184.216.34"), result.addresses)
+        assertEquals(30L, result.ttlSeconds)
+        val request: RecordedRequest = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/profile-123", request.path)
+        assertEquals("application/dns-message", request.getHeader("Content-Type"))
+        assertEquals("application/dns-message", request.getHeader("Accept"))
+        val body = request.body.readByteArray()
+        assertTrue(body.isNotEmpty())
+        assertEquals(1, body[5].toInt())
+    }
+
+    @Test fun wireNxdomainAndSinkholeAreBlocked() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/dns-message")
+                .setBody(okio.Buffer().write(wireResponse("nx.test", null, rcode = 3))),
+        )
+        val resolver = resolver()
+        assertTrue(resolver.lookup(url(), "nx.test").blocked)
+
+        server.enqueue(wireOk("z.test", byteArrayOf(0, 0, 0, 0)))
+        val sinkhole = resolver.lookup(url(), "z.test")
+        assertTrue(sinkhole.blocked)
+        assertTrue(sinkhole.addresses.isEmpty())
         assertEquals(2, server.requestCount)
     }
 
     @Test fun nxdomainZeroAddressAndEmptyAnswersAreBlocked() = runBlocking {
         val resolver = resolver()
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setBody("""{"Status":3}"""))
         assertTrue(resolver.lookup(url(), "nx.test").blocked)
 
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"Status":0,"Answer":[{"name":"z.test.","type":1,"TTL":60,"data":"0.0.0.0"}]}""",
@@ -83,6 +148,7 @@ class DohDnsResolverTest {
         assertTrue(zero.blocked)
         assertTrue(zero.addresses.isEmpty())
 
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"Status":0,"Answer":[{"name":"z6.test.","type":28,"TTL":60,"data":"::"}]}""",
@@ -90,17 +156,20 @@ class DohDnsResolverTest {
         )
         assertTrue(resolver.lookup(url(), "z6.test").blocked)
 
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setBody("""{"Status":0}"""))
         assertTrue(resolver.lookup(url(), "kosong.test").blocked)
     }
 
     @Test fun httpErrorInvalidJsonAndMissingCacheAreHandled() = runBlocking {
         val resolver = resolver()
+        server.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
         server.enqueue(MockResponse().setResponseCode(500).setBody("err"))
         val httpError = runCatching { resolver.lookup(url(), "a.test") }.exceptionOrNull()
         assertTrue(httpError is AdblockException)
         assertTrue(httpError!!.message!!.contains("HTTP 500"))
 
+        server.enqueue(MockResponse().setResponseCode(404).setBody("not found"))
         server.enqueue(MockResponse().setBody("bukan json"))
         val invalid = runCatching { resolver.lookup(url(), "b.test") }.exceptionOrNull()
         assertTrue(invalid is AdblockException)
@@ -111,6 +180,7 @@ class DohDnsResolverTest {
 
     @Test fun cachedReturnsEntryUntilExpiryAndClearCacheEmpties() = runBlocking {
         val resolver = resolver()
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"Status":0,"Answer":[{"name":"c.test.","type":1,"TTL":10,"data":"5.6.7.8"}]}""",
@@ -121,6 +191,7 @@ class DohDnsResolverTest {
         now += 11_000L
         assertNull(resolver.cached("c.test"))
 
+        server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(
             MockResponse().setBody(
                 """{"Status":0,"Answer":[{"name":"d.test.","type":1,"TTL":60,"data":"5.6.7.8"}]}""",
