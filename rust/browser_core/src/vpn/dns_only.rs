@@ -56,8 +56,10 @@ mod platform {
         cancel: CancellationToken,
     ) -> Result<(), VpnError> {
         set_nonblocking(&fd)?;
+        // SAFETY: fd is a valid owned TUN fd, already set nonblocking above,
+        // transferred into AsyncFd and never closed or replaced while owned.
         let async_fd = Arc::new(
-            AsyncFd::with_interest(fd, Interest::READABLE | Interest::WRITABLE)
+            unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE | Interest::WRITABLE) }
                 .map_err(|e| VpnError::Io(e.to_string()))?,
         );
         let client = reqwest::Client::builder()
