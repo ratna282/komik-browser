@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
@@ -60,4 +62,42 @@ dependencies {
     testImplementation(libs.androidx.compose.ui.test.junit4)
     testImplementation(libs.okhttp.mockwebserver)
     debugImplementation(libs.androidx.compose.ui.test.manifest)
+}
+
+val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
+    workingDir = file("..")
+    val cargoHome = System.getenv("CARGO_HOME") ?: File(System.getProperty("user.home"), ".cargo").absolutePath
+    val cargoExe = File(cargoHome, "bin/cargo.exe").takeIf { it.isFile }
+        ?: File(cargoHome, "bin/cargo").takeIf { it.isFile }
+    val cargoNdkExe = File(cargoHome, "bin/cargo-ndk.exe").takeIf { it.isFile }
+        ?: File(cargoHome, "bin/cargo-ndk").takeIf { it.isFile }
+    commandLine(
+        cargoExe?.absolutePath ?: "cargo", "ndk",
+        "-t", "arm64-v8a",
+        "-t", "armeabi-v7a",
+        "-t", "x86_64",
+        "-o", "app/src/main/jniLibs",
+        "build", "--release",
+        "--manifest-path", "rust/browser_core/Cargo.toml",
+    )
+    val sdkDir = System.getenv("ANDROID_HOME")?.let(::File)
+        ?: System.getenv("ANDROID_SDK_ROOT")?.let(::File)
+        ?: rootProject.file("local.properties").takeIf { it.isFile }?.let { props ->
+            Properties().apply { props.inputStream().use { load(it) } }
+                .getProperty("sdk.dir")?.replace("\\", "/")?.let(::File)
+        }
+    val ndkDir = System.getenv("ANDROID_NDK_HOME")?.let(::File)?.takeIf { it.isDirectory }
+        ?: sdkDir?.resolve("ndk")?.listFiles()?.firstOrNull { it.isDirectory }
+
+    onlyIf {
+        val available = cargoExe != null && cargoNdkExe != null && ndkDir != null
+        if (!available) {
+            logger.lifecycle("cargoNdkBuild dilewati: butuh cargo + cargo-ndk + Android NDK.")
+        }
+        available
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(cargoNdkBuild)
 }
