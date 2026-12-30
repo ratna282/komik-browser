@@ -38,6 +38,7 @@ class AppSettingsStoreTest {
             activeProxyId = "p1",
             proxyEnabled = true,
             autoTranslatePages = true,
+            internalDnsEnabled = true,
         )
 
         store.save(settings)

@@ -191,14 +191,21 @@ class AdblockDnsController(
         return false
     }
 
+    fun setTrackerBlockingMode(mode: TrackerBlockingMode) {
+        val next = storage.loadConfig().copy(trackerBlockingMode = mode)
+        storage.saveConfig(next)
+        _state.update { it.copy(config = next) }
+    }
+
     fun isHostBlocked(host: String, pageHost: String? = null): Boolean {
         val config = _state.value.config
-        if (!config.enabled) return false
         val normalized = normalizeHost(host)
         if (normalized.isEmpty()) return false
         if (normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1") return false
         if (pageHost != null && isWhitelisted(pageHost)) return false
         if (isWhitelisted(normalized) || isBypassedHost(normalized)) return false
+        if (BuiltInBlocklist.isBlockedHost(normalized, config.trackerBlockingMode)) return true
+        if (!config.enabled) return false
         cachedLookupFn(normalized)?.let { return it.blocked }
         if (config.strictMode && normalized in failedHosts) return true
         warmHost(normalized)

@@ -13,6 +13,7 @@ class DnsAdblockStorage(private val store: KeyValueStore) {
                 dohUrl = json.optString("dohUrl"),
                 enabled = json.optBoolean("enabled", false),
                 strictMode = json.optBoolean("strictMode", false),
+                trackerBlockingMode = trackerModeOf(json),
             )
         }.getOrDefault(AdblockConfig())
     }
@@ -22,7 +23,21 @@ class DnsAdblockStorage(private val store: KeyValueStore) {
             .put("dohUrl", config.dohUrl)
             .put("enabled", config.enabled)
             .put("strictMode", config.strictMode)
+            .put("trackerBlockingMode", config.trackerBlockingMode.name)
         store.putString(CONFIG_KEY, json.toString())
+    }
+
+    private fun trackerModeOf(json: JSONObject): TrackerBlockingMode {
+        val stored = json.optString("trackerBlockingMode")
+        TrackerBlockingMode.entries.firstOrNull { it.name == stored }?.let { return it }
+        if (json.has("trackerBlockingEnabled")) {
+            return if (json.optBoolean("trackerBlockingEnabled", true)) {
+                TrackerBlockingMode.NORMAL
+            } else {
+                TrackerBlockingMode.INACTIVE
+            }
+        }
+        return TrackerBlockingMode.NORMAL
     }
 
     fun whitelist(): List<String> {

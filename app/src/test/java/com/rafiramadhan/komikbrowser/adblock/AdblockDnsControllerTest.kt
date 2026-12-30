@@ -206,6 +206,37 @@ class AdblockDnsControllerTest {
         lookupError = null
     }
 
+    @Test fun builtInTrackerBlockingWorksEvenWhenDnsAdblockDisabled() = runTest {
+        val controller = newController()
+        assertFalse(controller.state.value.config.enabled)
+        assertEquals(TrackerBlockingMode.NORMAL, controller.state.value.config.trackerBlockingMode)
+        assertTrue(controller.isHostBlocked("doubleclick.net"))
+        assertTrue(controller.isHostBlocked("ads.doubleclick.net"))
+        assertFalse(controller.isHostBlocked("www.google-analytics.com"))
+        assertFalse(controller.isHostBlocked("example.com"))
+        advanceUntilIdle()
+        assertTrue(lookupHosts.isEmpty())
+
+        controller.setTrackerBlockingMode(TrackerBlockingMode.AGGRESSIVE)
+        assertTrue(controller.isHostBlocked("www.google-analytics.com"))
+        assertEquals(TrackerBlockingMode.AGGRESSIVE, storage.loadConfig().trackerBlockingMode)
+
+        controller.setTrackerBlockingMode(TrackerBlockingMode.INACTIVE)
+        assertFalse(controller.isHostBlocked("doubleclick.net"))
+        assertEquals(TrackerBlockingMode.INACTIVE, storage.loadConfig().trackerBlockingMode)
+
+        controller.setTrackerBlockingMode(TrackerBlockingMode.NORMAL)
+        assertTrue(controller.isHostBlocked("doubleclick.net"))
+        assertEquals(TrackerBlockingMode.NORMAL, storage.loadConfig().trackerBlockingMode)
+    }
+
+    @Test fun whitelistBypassesBuiltInTrackerBlocking() = runTest {
+        val controller = newController()
+        controller.toggleSiteWhitelist("situs.test")
+        assertFalse(controller.isHostBlocked("doubleclick.net", pageHost = "situs.test"))
+        assertTrue(controller.isHostBlocked("doubleclick.net", pageHost = "lain.test"))
+    }
+
     @Test fun resolveHostFailOpenWithWarningAndStrictFailClosed() = runTest {
         val controller = newController()
         controller.saveAndUse("https://dns.test/q", strictMode = false)

@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
 import com.rafiramadhan.komikbrowser.adblock.DohDnsResolver
+import com.rafiramadhan.komikbrowser.adblock.InternalDnsFetchClient
 import com.rafiramadhan.komikbrowser.browser.Bookmark
 import com.rafiramadhan.komikbrowser.browser.BookmarkStore
 import com.rafiramadhan.komikbrowser.browser.BrowserController
@@ -70,12 +71,14 @@ class AppViewModel(
         .build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
+    val dohDnsResolver = DohDnsResolver(httpClient)
     val dnsAdblockController = AdblockDnsController(
         scope = viewModelScope,
         storage = DnsAdblockStorage(store),
-        resolver = DohDnsResolver(httpClient),
+        resolver = dohDnsResolver,
         aiBaseUrlProvider = { settingsStore.load().ai.baseUrl },
     )
+    val internalDnsFetchClient = InternalDnsFetchClient(dohDnsResolver, httpClient)
     val pageImageLoader = PageImageLoader(httpClient) { host -> dnsAdblockController.isHostBlocked(host) }
     val pageTranslatorController = PageTranslationController(
         viewModelScope,

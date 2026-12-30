@@ -20,6 +20,7 @@ data class BrowserSettings(
     val desktopMode: Boolean = false,
     val autoHideToolbar: Boolean = true,
     val autoTranslatePages: Boolean = false,
+    val internalDnsEnabled: Boolean = false,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -50,6 +51,7 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("desktopMode", settings.desktopMode)
         .put("autoHideToolbar", settings.autoHideToolbar)
         .put("autoTranslatePages", settings.autoTranslatePages)
+        .put("internalDnsEnabled", settings.internalDnsEnabled)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -77,6 +79,7 @@ class AppSettingsStore(private val store: KeyValueStore) {
             desktopMode = json.optBoolean("desktopMode", defaults.desktopMode),
             autoHideToolbar = json.optBoolean("autoHideToolbar", defaults.autoHideToolbar),
             autoTranslatePages = json.optBoolean("autoTranslatePages", defaults.autoTranslatePages),
+            internalDnsEnabled = json.optBoolean("internalDnsEnabled", defaults.internalDnsEnabled),
         )
     }
 

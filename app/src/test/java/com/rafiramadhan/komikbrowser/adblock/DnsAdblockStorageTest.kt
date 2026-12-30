@@ -20,14 +20,30 @@ class DnsAdblockStorageTest {
         assertFalse(defaults.enabled)
         assertFalse(defaults.strictMode)
         assertEquals("", defaults.dohUrl)
+        assertEquals(TrackerBlockingMode.NORMAL, defaults.trackerBlockingMode)
 
         val config = AdblockConfig(
             dohUrl = "https://dns.example/dns-query",
             enabled = true,
             strictMode = true,
+            trackerBlockingMode = TrackerBlockingMode.AGGRESSIVE,
         )
         storage.saveConfig(config)
         assertEquals(config, DnsAdblockStorage(store).loadConfig())
+    }
+
+    @Test fun legacyTrackerBooleanMigratesToMode() {
+        store.putString(
+            DnsAdblockStorage.CONFIG_KEY,
+            """{"dohUrl":"https://dns.example/dns-query","trackerBlockingEnabled":false}""",
+        )
+        assertEquals(TrackerBlockingMode.INACTIVE, storage.loadConfig().trackerBlockingMode)
+
+        store.putString(
+            DnsAdblockStorage.CONFIG_KEY,
+            """{"dohUrl":"https://dns.example/dns-query","trackerBlockingEnabled":true}""",
+        )
+        assertEquals(TrackerBlockingMode.NORMAL, storage.loadConfig().trackerBlockingMode)
     }
 
     @Test fun legacyFilterKeysAreIgnored() {

@@ -66,6 +66,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -78,6 +79,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsState
+import com.rafiramadhan.komikbrowser.adblock.FetchOutcome
+import com.rafiramadhan.komikbrowser.adblock.InterceptedRequest
+import com.rafiramadhan.komikbrowser.adblock.InternalDnsFetchClient
 import com.rafiramadhan.komikbrowser.browser.BackAction
 import com.rafiramadhan.komikbrowser.browser.BackActionResolver
 import com.rafiramadhan.komikbrowser.browser.BackInputs
@@ -107,6 +111,8 @@ import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
 import com.rafiramadhan.komikbrowser.ui.browser.TabSwitcherSheet
 import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayInputStream
 
 internal const val CONTENT_MARKER_PREFIX = "content:"
@@ -129,6 +135,7 @@ fun BrowserScreen(
     onSettingsChange: (BrowserSettings) -> Unit = {},
     onToggleBookmark: (String, String) -> Unit = { _, _ -> },
     adblock: AdblockDnsController? = null,
+    internalDnsFetcher: InternalDnsFetchClient? = null,
 ) {
     val state by controller.tabs.collectAsState()
     val pageState by pageTranslator.state.collectAsState()
@@ -138,6 +145,7 @@ fun BrowserScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     val focusManager = LocalFocusManager.current
     val scope = rememberCoroutineScope()
+    val currentSettings by rememberUpdatedState(settings)
 
     val webViews = remember { mutableStateMapOf<String, WebView>() }
     val requestedUrls = remember { mutableStateMapOf<String, String>() }
@@ -611,17 +619,80 @@ fun BrowserScreen(
                 val adblockController = adblock ?: return null
                 val host = request.url?.host ?: return null
                 val pageHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
-                if (host.equals(pageHost, ignoreCase = true)) return null
-                if (!adblockController.shouldBlockSync(host, pageHost)) return null
-                adblockController.onRequestBlocked()
-                return WebResourceResponse(
-                    "text/plain",
-                    "utf-8",
-                    204,
-                    "No Content",
-                    emptyMap(),
-                    ByteArrayInputStream(ByteArray(0)),
-                )
+                val isMainFrame = host.equals(pageHost, ignoreCase = true)
+                if (!isMainFrame && adblockController.shouldBlockSync(host, pageHost)) {
+                    adblockController.onRequestBlocked()
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        204,
+                        "No Content",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
+                if (isMainFrame && adblockController.isHostBlocked(host)) {
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        204,
+                        "No Content",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
+                }
+                val fetcher = internalDnsFetcher ?: return null
+                if (!currentSettings.internalDnsEnabled) return null
+                val dohUrl = adblockController.state.value.config.dohUrl
+                if (adblockController.validateDohUrl(dohUrl) != null) return null
+                val urlString = request.url.toString()
+                val headers = (request.requestHeaders ?: emptyMap()).toMutableMap()
+                if (headers.keys.none { it.equals("Cookie", ignoreCase = true) }) {
+                    runCatching { CookieManager.getInstance().getCookie(urlString) }
+                        .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
+                }
+                val outcome = runBlocking {
+                    withTimeoutOrNull(INTERNAL_DNS_TIMEOUT_MS) {
+                        fetcher.fetch(
+                            InterceptedRequest(
+                                url = urlString,
+                                method = request.method ?: "GET",
+                                headers = headers,
+                            ),
+                            dohUrl,
+                        )
+                    }
+                } ?: return null
+                return when (outcome) {
+                    FetchOutcome.Blocked -> WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        204,
+                        "No Content",
+                        emptyMap(),
+                        ByteArrayInputStream(ByteArray(0)),
+                    )
+                    is FetchOutcome.Response -> {
+                        val contentType = outcome.headers.entries
+                            .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
+                        val mime = contentType?.substringBefore(';')?.trim()
+                        val encoding = contentType
+                            ?.split(';')
+                            ?.firstOrNull { it.trim().lowercase().startsWith("charset=") }
+                            ?.substringAfter('=')
+                            ?.trim()
+                            ?.trim('"')
+                            ?.takeIf { it.isNotEmpty() }
+                        WebResourceResponse(
+                            mime ?: "application/octet-stream",
+                            encoding,
+                            outcome.statusCode,
+                            httpReasonPhrase(outcome.statusCode),
+                            outcome.headers.toMutableMap(),
+                            ByteArrayInputStream(outcome.body),
+                        )
+                    }
+                }
             }
 
             override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean = handle(v, url)
@@ -1113,6 +1184,21 @@ internal fun translatorCollectStillValid(
 ): Boolean = capturedTabId != null && capturedUrl != null &&
     capturedTabId == currentTabId && capturedUrl == currentUrl
 
+internal fun httpReasonPhrase(statusCode: Int): String = when (statusCode) {
+    200 -> "OK"
+    201 -> "Created"
+    204 -> "No Content"
+    301 -> "Moved Permanently"
+    302 -> "Found"
+    304 -> "Not Modified"
+    400 -> "Bad Request"
+    401 -> "Unauthorized"
+    403 -> "Forbidden"
+    404 -> "Not Found"
+    500 -> "Internal Server Error"
+    else -> ""
+}
+
 internal fun isMainFrameSslError(errorUrl: String?, pageUrl: String?): Boolean {
     val errorHost = errorUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: return false
     val pageHost = pageUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: return false
@@ -1135,6 +1221,7 @@ internal fun canStartAutoTranslation(
 ): Boolean = autoTranslate && !isLoading && !imageBatchRunning
 
 private const val MAX_COLLECTED_TEXT_BLOCKS = 2000
+private const val INTERNAL_DNS_TIMEOUT_MS = 15_000L
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"

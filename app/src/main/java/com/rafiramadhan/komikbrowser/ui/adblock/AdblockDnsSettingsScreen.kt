@@ -10,10 +10,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -29,12 +33,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.DohPresets
+import com.rafiramadhan.komikbrowser.adblock.TrackerBlockingMode
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AdblockDnsSettingsScreen(
     controller: AdblockDnsController,
     modifier: Modifier = Modifier,
     onApplyDns: (String, Boolean) -> Unit = { _, _ -> },
+    internalDnsEnabled: Boolean = false,
+    onInternalDnsChange: (Boolean) -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
     var dohUrl by remember { mutableStateOf(state.config.dohUrl) }
@@ -157,6 +165,45 @@ fun AdblockDnsSettingsScreen(
                 }
             },
             tag = "adblock-enable-toggle",
+        )
+        Text("Blokir pelacak & iklan", style = MaterialTheme.typography.titleMedium)
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            SegmentedButton(
+                selected = state.config.trackerBlockingMode == TrackerBlockingMode.NORMAL,
+                onClick = { controller.setTrackerBlockingMode(TrackerBlockingMode.NORMAL) },
+                shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                modifier = Modifier.testTag("adblock-tracker-mode-normal"),
+            ) {
+                Text("Normal")
+            }
+            SegmentedButton(
+                selected = state.config.trackerBlockingMode == TrackerBlockingMode.AGGRESSIVE,
+                onClick = { controller.setTrackerBlockingMode(TrackerBlockingMode.AGGRESSIVE) },
+                shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                modifier = Modifier.testTag("adblock-tracker-mode-aggressive"),
+            ) {
+                Text("Agresif")
+            }
+            SegmentedButton(
+                selected = state.config.trackerBlockingMode == TrackerBlockingMode.INACTIVE,
+                onClick = { controller.setTrackerBlockingMode(TrackerBlockingMode.INACTIVE) },
+                shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                modifier = Modifier.testTag("adblock-tracker-mode-inactive"),
+            ) {
+                Text("Nonaktif")
+            }
+        }
+        Text(
+            "Normal memblokir host iklan inti. Agresif juga memblokir analytics/pelacak yang dikenal dan host berlabel ads/tracking.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        ToggleRow(
+            title = "DNS Internal Browser",
+            description = "Eksperimental: request GET browser di-resolve lewat DoH pilihan Anda, lalu diambil aplikasi sendiri.",
+            checked = internalDnsEnabled,
+            onCheckedChange = onInternalDnsChange,
+            tag = "adblock-internal-dns-toggle",
         )
         ToggleRow(
             title = "Strict mode",

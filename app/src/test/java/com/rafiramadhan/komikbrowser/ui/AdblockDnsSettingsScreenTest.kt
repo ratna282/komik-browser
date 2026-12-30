@@ -36,6 +36,8 @@ class AdblockDnsSettingsScreenTest {
 
     private fun launch(
         onApplyDns: (String, Boolean) -> Unit = { _, _ -> },
+        onInternalDnsChange: (Boolean) -> Unit = {},
+        internalDnsEnabled: Boolean = false,
     ): AdblockDnsController {
         storage = DnsAdblockStorage(InMemoryKeyValueStore())
         val controller = AdblockDnsController(
@@ -46,7 +48,12 @@ class AdblockDnsSettingsScreenTest {
         )
         compose.setContent {
             KomikBrowserTheme {
-                AdblockDnsSettingsScreen(controller = controller, onApplyDns = onApplyDns)
+                AdblockDnsSettingsScreen(
+                    controller = controller,
+                    onApplyDns = onApplyDns,
+                    internalDnsEnabled = internalDnsEnabled,
+                    onInternalDnsChange = onInternalDnsChange,
+                )
             }
         }
         return controller
@@ -132,6 +139,40 @@ class AdblockDnsSettingsScreenTest {
         compose.onNodeWithTag("adblock-save").performClick()
         compose.waitForIdle()
         assertEquals("https://my.ublockdns.com/profilku", storage.loadConfig().dohUrl)
+    }
+
+    @Test fun internalDnsToggleInvokesCallback() {
+        var changed: Boolean? = null
+        launch(onInternalDnsChange = { changed = it })
+        compose.onNodeWithTag("adblock-internal-dns-toggle").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(true, changed)
+    }
+
+    @Test fun trackerModeSegmentedPersists() {
+        val controller = launch()
+        assertEquals(
+            com.rafiramadhan.komikbrowser.adblock.TrackerBlockingMode.NORMAL,
+            controller.state.value.config.trackerBlockingMode,
+        )
+        compose.onNodeWithTag("adblock-tracker-mode-aggressive").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(
+            com.rafiramadhan.komikbrowser.adblock.TrackerBlockingMode.AGGRESSIVE,
+            storage.loadConfig().trackerBlockingMode,
+        )
+        compose.onNodeWithTag("adblock-tracker-mode-inactive").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(
+            com.rafiramadhan.komikbrowser.adblock.TrackerBlockingMode.INACTIVE,
+            storage.loadConfig().trackerBlockingMode,
+        )
+        compose.onNodeWithTag("adblock-tracker-mode-normal").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(
+            com.rafiramadhan.komikbrowser.adblock.TrackerBlockingMode.NORMAL,
+            storage.loadConfig().trackerBlockingMode,
+        )
     }
 
     @Test fun filterListUiIsRemoved() {

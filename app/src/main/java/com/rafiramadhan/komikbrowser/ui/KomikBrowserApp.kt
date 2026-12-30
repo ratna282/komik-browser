@@ -215,6 +215,12 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             )
                             handleVpnResolution(viewModel.syncVpn())
                         },
+                        internalDnsEnabled = viewModel.settings.internalDnsEnabled,
+                        onInternalDnsChange = { on ->
+                            viewModel.updateSettings(
+                                viewModel.settings.copy(internalDnsEnabled = on),
+                            )
+                        },
                     )
                 }
                 "bookmarks" -> Column(Modifier.fillMaxSize()) {
@@ -296,6 +302,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         onSettingsChange = { next -> viewModel.updateSettings(next) },
                         onToggleBookmark = { url, title -> viewModel.toggleBookmark(url, title) },
                         adblock = viewModel.dnsAdblockController,
+                        internalDnsFetcher = viewModel.internalDnsFetchClient,
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(

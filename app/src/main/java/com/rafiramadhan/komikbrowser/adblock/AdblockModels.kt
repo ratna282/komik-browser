@@ -1,9 +1,12 @@
 package com.rafiramadhan.komikbrowser.adblock
 
+enum class TrackerBlockingMode { NORMAL, AGGRESSIVE, INACTIVE }
+
 data class AdblockConfig(
     val dohUrl: String = "",
     val enabled: Boolean = false,
     val strictMode: Boolean = false,
+    val trackerBlockingMode: TrackerBlockingMode = TrackerBlockingMode.NORMAL,
 )
 
 data class AdblockDnsState(
