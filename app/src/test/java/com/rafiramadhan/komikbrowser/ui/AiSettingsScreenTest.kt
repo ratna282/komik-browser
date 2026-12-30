@@ -43,7 +43,12 @@ class AiSettingsScreenTest {
         scope.cancel()
     }
 
+    private val gateway = FakeGateway()
+
     private class FakeGateway : AiGateway {
+        var testError: Exception? = null
+        var testedSettings: AiSettings? = null
+
         override suspend fun listModels(baseUrl: String, apiKey: String): List<String> =
             listOf("plan", "mimo-v2.5")
 
@@ -55,6 +60,11 @@ class AiSettingsScreenTest {
             width: Int,
             height: Int,
         ): List<TranslationBlock> = emptyList()
+
+        override suspend fun testConnection(settings: AiSettings) {
+            testedSettings = settings
+            testError?.let { throw it }
+        }
     }
 
     private fun launch(): TranslatorController {
@@ -70,7 +80,7 @@ class AiSettingsScreenTest {
                 ),
             ),
         )
-        val controller = TranslatorController(scope, settingsStore, FakeGateway())
+        val controller = TranslatorController(scope, settingsStore, gateway)
         compose.setContent {
             KomikBrowserTheme {
                 AiSettingsScreen(controller = controller, onBack = { backCount++ })
@@ -116,6 +126,42 @@ class AiSettingsScreenTest {
         assertEquals(0, backCount)
         assertEquals("rahasia", controller.state.value.ai.apiKey)
         compose.onNodeWithText("API key wajib diisi.").assertExists()
+    }
+
+    @Test fun testConnectionUsesFormValuesAndShowsSuccess() {
+        launch()
+
+        compose.onNodeWithTag("ai-base-url").performScrollTo().performTextReplacement("https://baru.test/v1")
+        compose.onNodeWithTag("ai-model").performScrollTo().performTextReplacement("mimo-v2.5")
+        compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        val tested = gateway.testedSettings
+        assertEquals("https://baru.test/v1", tested?.baseUrl)
+        assertEquals("rahasia", tested?.apiKey)
+        assertEquals("mimo-v2.5", tested?.model)
+        compose.onNodeWithText("Model terhubung.").assertExists()
+    }
+
+    @Test fun testConnectionFailureShowsError() {
+        gateway.testError = com.rafiramadhan.komikbrowser.translator.AiException("HTTP 401: invalid api key")
+        launch()
+
+        compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("HTTP 401: invalid api key").assertExists()
+    }
+
+    @Test fun testConnectionRejectsBlankModelWithoutCallingGateway() {
+        launch()
+
+        compose.onNodeWithTag("ai-model").performScrollTo().performTextReplacement("  ")
+        compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals(null, gateway.testedSettings)
+        compose.onNodeWithText("Model wajib diisi.").assertExists()
     }
 
     @Test fun loadModelsShowsChipsAndSelectingChipFillsModelField() {

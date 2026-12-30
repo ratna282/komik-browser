@@ -72,6 +72,14 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
         ResponseParser.parseImage(extractContent(body), width, height)
     }
 
+    override suspend fun testConnection(settings: AiSettings): Unit = withContext(Dispatchers.IO) {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "user").put("content", "Balas satu kata: OK"))
+        val payload = JSONObject().put("model", settings.model).put("messages", messages)
+        val body = execute(jsonRequest(AiUrl.chatCompletionsUrl(settings.baseUrl), settings.apiKey, payload))
+        extractContent(body)
+    }
+
     private fun requestBuilder(url: String, apiKey: String): Request.Builder {
         val builder = Request.Builder().url(url)
         if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")

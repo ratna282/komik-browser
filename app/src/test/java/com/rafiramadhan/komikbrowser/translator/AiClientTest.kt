@@ -126,6 +126,48 @@ class AiClientTest {
         )
     }
 
+    @Test fun testConnectionPostsMinimalChatRequest() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}"),
+        )
+
+        runBlocking { client.testConnection(settings) }
+
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/v1/chat/completions", request.path)
+        assertEquals("Bearer test-key", request.getHeader("Authorization"))
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("plan", body.getString("model"))
+        val messages = body.getJSONArray("messages")
+        assertTrue(messages.length() >= 1)
+        assertEquals("user", messages.getJSONObject(0).getString("role"))
+    }
+
+    @Test fun testConnectionHttpErrorBecomesAiException() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(401)
+                .setBody("{\"error\":{\"message\":\"invalid api key\"}}"),
+        )
+
+        val error = runCatching { runBlocking { client.testConnection(settings) } }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertTrue(error!!.message!!.contains("HTTP 401"))
+        assertTrue(error.message!!.contains("invalid api key"))
+    }
+
+    @Test fun testConnectionInvalidBodyBecomesAiException() {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("bukan json"))
+
+        val error = runCatching { runBlocking { client.testConnection(settings) } }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+    }
+
     @Test fun listModelsReadsDataIds() {
         server.enqueue(
             MockResponse()

@@ -40,9 +40,16 @@ class TranslatorControllerTest {
         val textCalls = mutableListOf<String>()
         val imageCalls = mutableListOf<ImageCall>()
         val modelsCalls = mutableListOf<Pair<String, String>>()
+        val connectionCalls = mutableListOf<AiSettings>()
+        var connectionError: Exception? = null
         var controller: TranslatorController? = null
         var loadingDuringTextCall: Boolean? = null
         var loadingDuringImageCall: Boolean? = null
+
+        override suspend fun testConnection(settings: AiSettings) {
+            connectionCalls += settings
+            connectionError?.let { throw it }
+        }
 
         override suspend fun listModels(baseUrl: String, apiKey: String): List<String> {
             modelsCalls += baseUrl to apiKey
@@ -193,6 +200,34 @@ class TranslatorControllerTest {
 
         assertEquals("Gagal ambil model", controller.state.value.error)
         assertFalse(controller.state.value.isLoading)
+    }
+
+    @Test fun testConnectionSetsSuccessAndFailureState() = runTest {
+        val controller = newController()
+        val settings = AiSettings(
+            baseUrl = "https://ai.test/v1",
+            apiKey = "rahasia",
+            model = "plan",
+            targetLanguage = "Indonesia",
+            styleInstruction = "",
+        )
+
+        controller.testConnection(settings)
+        advanceUntilIdle()
+
+        assertEquals(listOf(settings), gateway.connectionCalls)
+        assertTrue(controller.state.value.connectionOk)
+        assertEquals("Model terhubung.", controller.state.value.connectionMessage)
+        assertFalse(controller.state.value.isTestingConnection)
+        assertNull(controller.state.value.error)
+
+        gateway.connectionError = AiException("HTTP 401: invalid api key")
+        controller.testConnection(settings.copy(apiKey = "salah"))
+        advanceUntilIdle()
+
+        assertFalse(controller.state.value.connectionOk)
+        assertEquals("HTTP 401: invalid api key", controller.state.value.connectionMessage)
+        assertFalse(controller.state.value.isTestingConnection)
     }
 
     @Test fun updateAiSettingsPersistsAndKeepsOtherSettings() = runTest {

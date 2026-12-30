@@ -99,6 +99,37 @@ class TranslatorController(
         }
     }
 
+    fun testConnection(settings: AiSettings) {
+        _state.update {
+            it.copy(
+                isTestingConnection = true,
+                connectionMessage = null,
+                connectionOk = false,
+                error = null,
+            )
+        }
+        scope.launch {
+            try {
+                gateway.testConnection(settings)
+                _state.update {
+                    it.copy(connectionMessage = "Model terhubung.", connectionOk = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AiException) {
+                _state.update {
+                    it.copy(connectionMessage = e.message ?: GENERIC_ERROR, connectionOk = false)
+                }
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(connectionMessage = e.message ?: GENERIC_ERROR, connectionOk = false)
+                }
+            } finally {
+                _state.update { it.copy(isTestingConnection = false) }
+            }
+        }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null) }
     }

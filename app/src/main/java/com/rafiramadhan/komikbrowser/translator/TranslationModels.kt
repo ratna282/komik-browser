@@ -22,6 +22,7 @@ interface AiGateway {
         width: Int,
         height: Int,
     ): List<TranslationBlock>
+    suspend fun testConnection(settings: AiSettings)
 }
 
 data class TranslatorUiState(
@@ -33,4 +34,7 @@ data class TranslatorUiState(
     val availableModels: List<String> = emptyList(),
     val selectedImage: PickedImage? = null,
     val blocks: List<TranslationBlock>? = null,
+    val isTestingConnection: Boolean = false,
+    val connectionMessage: String? = null,
+    val connectionOk: Boolean = false,
 )

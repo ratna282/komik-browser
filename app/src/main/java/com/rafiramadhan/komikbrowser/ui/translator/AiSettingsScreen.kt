@@ -16,6 +16,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -46,20 +47,28 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
     var styleInstruction by rememberSaveable { mutableStateOf(state.ai.styleInstruction) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
+    fun validate(requireTarget: Boolean): String? {
+        val base = baseUrl.trim()
+        val key = apiKey.trim()
+        val modelName = model.trim()
+        val target = targetLanguage.trim()
+        return when {
+            !(base.startsWith("http://") || base.startsWith("https://")) ->
+                "Base URL harus diawali http:// atau https://."
+            key.isEmpty() -> "API key wajib diisi."
+            modelName.isEmpty() -> "Model wajib diisi."
+            requireTarget && target.isEmpty() -> "Bahasa target wajib diisi."
+            else -> null
+        }
+    }
+
     fun save() {
         val base = baseUrl.trim()
         val key = apiKey.trim()
         val modelName = model.trim()
         val target = targetLanguage.trim()
         val style = styleInstruction.trim()
-        val error = when {
-            !(base.startsWith("http://") || base.startsWith("https://")) ->
-                "Base URL harus diawali http:// atau https://."
-            key.isEmpty() -> "API key wajib diisi."
-            modelName.isEmpty() -> "Model wajib diisi."
-            target.isEmpty() -> "Bahasa target wajib diisi."
-            else -> null
-        }
+        val error = validate(requireTarget = true)
         validationError = error
         if (error == null) {
             controller.updateAiSettings(
@@ -138,6 +147,36 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
                 modifier = Modifier.fillMaxWidth().testTag("ai-load-models"),
             ) {
                 Text("Muat daftar model")
+            }
+            Button(
+                onClick = {
+                    val error = validate(requireTarget = false)
+                    validationError = error
+                    if (error == null) {
+                        controller.testConnection(
+                            AiSettings(
+                                baseUrl = baseUrl.trim(),
+                                apiKey = apiKey.trim(),
+                                model = model.trim(),
+                                targetLanguage = targetLanguage.trim(),
+                                styleInstruction = styleInstruction.trim(),
+                            ),
+                        )
+                    }
+                },
+                enabled = !state.isTestingConnection,
+                modifier = Modifier.fillMaxWidth().testTag("ai-test-connection"),
+            ) {
+                Text("Tes koneksi")
+            }
+            if (state.isTestingConnection) {
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            }
+            state.connectionMessage?.let { message ->
+                Text(
+                    message,
+                    color = if (state.connectionOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                )
             }
             if (state.availableModels.isNotEmpty()) {
                 Row(
