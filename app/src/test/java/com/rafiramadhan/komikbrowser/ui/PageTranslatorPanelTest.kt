@@ -1,0 +1,236 @@
+package com.rafiramadhan.komikbrowser.ui
+
+import android.graphics.Bitmap
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import com.rafiramadhan.komikbrowser.settings.AiSettings
+import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
+import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
+import com.rafiramadhan.komikbrowser.translator.AiException
+import com.rafiramadhan.komikbrowser.translator.AiGateway
+import com.rafiramadhan.komikbrowser.translator.BlockRect
+import com.rafiramadhan.komikbrowser.translator.PageImage
+import com.rafiramadhan.komikbrowser.translator.PageImageBytes
+import com.rafiramadhan.komikbrowser.translator.PageImageLoader
+import com.rafiramadhan.komikbrowser.translator.PageTranslationController
+import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
+import com.rafiramadhan.komikbrowser.translator.TranslationBlock
+import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
+import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import java.io.ByteArrayOutputStream
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class PageTranslatorPanelTest {
+    @get:Rule val compose = createComposeRule()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+
+    @After fun tearDown() {
+        scope.cancel()
+    }
+
+    private class FakeGateway : AiGateway {
+        var pageResult: List<String?> = emptyList()
+        var pageError: Exception? = null
+        var gate: CompletableDeferred<Unit>? = null
+        var imageResult: List<TranslationBlock> = emptyList()
+
+        override suspend fun listModels(baseUrl: String, apiKey: String): List<String> = emptyList()
+        override suspend fun translateText(settings: AiSettings, text: String): String = text
+        override suspend fun translateImage(
+            settings: AiSettings,
+            bytes: ByteArray,
+            mimeType: String,
+            width: Int,
+            height: Int,
+        ): List<TranslationBlock> = imageResult
+
+        override suspend fun testConnection(settings: AiSettings) = Unit
+
+        override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
+            gate?.await()
+            pageError?.let { throw it }
+            return pageResult
+        }
+    }
+
+    private class FakeImageLoader : PageImageLoader(OkHttpClient()) {
+        val result = PageImageBytes(pngBytes(), "image/png")
+        val calls = mutableListOf<List<String?>>()
+
+        override suspend fun load(
+            url: String,
+            referer: String?,
+            userAgent: String?,
+            cookie: String?,
+        ): PageImageBytes {
+            calls += listOf(url, referer, userAgent, cookie)
+            return result
+        }
+    }
+
+    private val gateway = FakeGateway()
+    private val loader = FakeImageLoader()
+
+    private fun newController(): PageTranslationController =
+        PageTranslationController(
+            scope,
+            AppSettingsStore(InMemoryKeyValueStore()),
+            gateway,
+            loader,
+        )
+
+    private fun showPanel(
+        controller: PageTranslationController,
+        onClose: () -> Unit = {},
+        onTranslateText: () -> Unit = { controller.translateText() },
+        onRestore: () -> Unit = { controller.restore() },
+        onSelectImage: (PageImage) -> Unit = { controller.selectImage(it) },
+        onModeChange: (PageTranslationMode) -> Unit = { controller.setMode(it) },
+    ) {
+        compose.setContent {
+            KomikBrowserTheme {
+                PageTranslatorPanel(
+                    controller = controller,
+                    onClose = onClose,
+                    onTranslateText = onTranslateText,
+                    onRestore = onRestore,
+                    onSelectImage = onSelectImage,
+                    onModeChange = onModeChange,
+                )
+            }
+        }
+    }
+
+    @Test fun textModeWithoutBlocksShowsEmptyMessageAndDisablesTranslate() {
+        val controller = newController()
+
+        showPanel(controller)
+
+        compose.onNodeWithTag("page-translator-title").assertExists()
+        compose.onNodeWithText("Tidak ada teks terdeteksi di halaman.").assertExists()
+        compose.onNodeWithTag("page-translator-translate").assertIsNotEnabled()
+    }
+
+    @Test fun textModeTranslatesShowsPairsAndRestoreButtonAfterApplied() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo", "Dunia"))
+        gateway.pageResult = listOf("Hello", "World")
+        var restored = false
+
+        showPanel(controller, onRestore = { restored = true; controller.restore() })
+        compose.onNodeWithTag("page-translator-translate").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-result").assertExists()
+        compose.onNodeWithText("Halo → Hello").assertExists()
+        compose.onNodeWithText("Dunia → World").assertExists()
+        compose.onNodeWithTag("page-translator-restore").assertDoesNotExist()
+
+        compose.runOnIdle { controller.markApplied() }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-restore").assertExists()
+        compose.onNodeWithTag("page-translator-restore").performClick()
+        compose.waitForIdle()
+
+        assertTrue(restored)
+        compose.onNodeWithTag("page-translator-restore").assertDoesNotExist()
+    }
+
+    @Test fun textModeShowsLoadingWhileWaitingAndErrorOnFailure() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        val gate = CompletableDeferred<Unit>()
+        gateway.gate = gate
+
+        showPanel(controller)
+        compose.onNodeWithTag("page-translator-translate").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-loading").assertExists()
+        compose.onNodeWithTag("page-translator-translate").assertIsNotEnabled()
+
+        gateway.pageError = AiException("HTTP 500: error")
+        compose.runOnIdle { gate.complete(Unit) }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-loading").assertDoesNotExist()
+        compose.onNodeWithText("HTTP 500: error").assertExists()
+    }
+
+    @Test fun imageModeWithoutImagesShowsEmptyMessage() {
+        val controller = newController()
+        controller.setMode(PageTranslationMode.IMAGE)
+
+        showPanel(controller)
+
+        compose.onNodeWithText("Tidak ada gambar di halaman.").assertExists()
+    }
+
+    @Test fun imageModeListsImagesAndSelectingShowsOverlayAndPairs() {
+        val controller = newController()
+        controller.setMode(PageTranslationMode.IMAGE)
+        controller.onImages(
+            listOf(
+                PageImage("https://s.test/a.png", 800, 1200),
+                PageImage("https://s.test/b.png", 400, 400),
+            ),
+        )
+        gateway.imageResult = listOf(TranslationBlock(BlockRect(0f, 0f, 100f, 100f), "Halo", "Hello"))
+
+        showPanel(controller)
+        compose.onNodeWithTag("page-translator-image-0").assertExists()
+        compose.onNodeWithTag("page-translator-image-1").assertExists()
+
+        compose.onNodeWithTag("page-translator-image-0").performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("translator-overlay-text").assertExists()
+        compose.onNodeWithText("Halo → Hello").assertExists()
+        assertEquals("https://s.test/a.png", loader.calls.single().first())
+    }
+
+    @Test fun closeAndModeButtonsInvokeCallbacks() {
+        val controller = newController()
+        var closed = false
+        val modes = mutableListOf<PageTranslationMode>()
+
+        showPanel(controller, onClose = { closed = true }, onModeChange = { modes += it })
+        compose.onNodeWithTag("page-translator-close").performClick()
+        compose.onNodeWithTag("page-translator-mode-image").performClick()
+        compose.waitForIdle()
+
+        assertTrue(closed)
+        assertEquals(listOf(PageTranslationMode.IMAGE), modes)
+    }
+
+    private companion object {
+        fun pngBytes(): ByteArray {
+            val bitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+            val out = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+            return out.toByteArray()
+        }
+    }
+}

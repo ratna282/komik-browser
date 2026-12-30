@@ -162,6 +162,7 @@ class PageTranslationControllerTest {
         val state = controller.state.value
         assertEquals(listOf(block), state.imageResult)
         assertEquals(image, state.selectedImage)
+        assertEquals(loader.result, state.selectedImageBytes)
         assertNull(state.error)
         assertFalse(state.isLoading)
         assertEquals(

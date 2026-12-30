@@ -214,6 +214,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     AppSection.BROWSER -> BrowserScreen(
                         controller = viewModel.browserController,
                         settings = viewModel.settings,
+                        pageTranslator = viewModel.pageTranslatorController,
                         snackbarHostState = snackbarHostState,
                         onOpenTabPribadi = { viewModel.browserController.openTab(isPrivate = true) },
                         onOpenSettings = { navigateTo("pengaturan") },
@@ -225,7 +226,6 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             viewModel.refreshDownloads()
                             section = AppSection.DOWNLOADS
                         },
-                        onOpenTranslator = { navigateTo("translator") },
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(

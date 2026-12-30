@@ -42,6 +42,7 @@ data class PageTranslationState(
     val translations: List<PageTextTranslation>? = null,
     val images: List<PageImage> = emptyList(),
     val selectedImage: PageImage? = null,
+    val selectedImageBytes: PageImageBytes? = null,
     val imageResult: List<TranslationBlock>? = null,
     val applied: Boolean = false,
 )

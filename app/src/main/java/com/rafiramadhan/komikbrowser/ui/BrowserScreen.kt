@@ -10,6 +10,7 @@ import android.webkit.DownloadListener
 import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -72,6 +73,10 @@ import com.rafiramadhan.komikbrowser.browser.UrlResolver
 import com.rafiramadhan.komikbrowser.browser.WebViewPolicy
 import com.rafiramadhan.komikbrowser.search.SearchEngines
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
+import com.rafiramadhan.komikbrowser.translator.PageScripts
+import com.rafiramadhan.komikbrowser.translator.PageTranslationController
+import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
+import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -79,14 +84,15 @@ import kotlinx.coroutines.launch
 fun BrowserScreen(
     controller: BrowserController,
     settings: BrowserSettings,
+    pageTranslator: PageTranslationController,
     snackbarHostState: SnackbarHostState? = null,
     onOpenTabPribadi: () -> Unit = { controller.openTab(isPrivate = true) },
     onOpenSettings: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
-    onOpenTranslator: () -> Unit = {},
 ) {
     val state by controller.tabs.collectAsState()
+    val pageState by pageTranslator.state.collectAsState()
     val activeTab = state.activeTab
     val engine = SearchEngines.byId(settings.searchEngineId)
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -98,9 +104,11 @@ fun BrowserScreen(
     var address by rememberSaveable { mutableStateOf("") }
     var showTabs by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
+    var showPageTranslator by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(activeTab?.id, activeTab?.url) {
         address = activeTab?.url.orEmpty()
+        showPageTranslator = false
     }
 
     fun navigateActive(input: String) {
@@ -108,6 +116,61 @@ fun BrowserScreen(
         val resolved = UrlResolver.resolve(input, engine) ?: return
         address = resolved
         controller.navigate(tab.id, resolved)
+    }
+
+    fun activeWebView(): WebView? = activeTab?.id?.let { webViews[it] }
+
+    fun collectPageText() {
+        val view = activeWebView()
+        if (view == null) {
+            pageTranslator.onTextBlocks(emptyList())
+            return
+        }
+        view.evaluateJavascript(PageScripts.collectTextScript()) { raw ->
+            pageTranslator.onTextBlocks(PageScripts.parseTextBlocks(raw))
+        }
+    }
+
+    fun collectPageImages() {
+        val view = activeWebView()
+        if (view == null) {
+            pageTranslator.onImages(emptyList())
+            return
+        }
+        view.evaluateJavascript(PageScripts.collectImagesScript()) { raw ->
+            pageTranslator.onImages(PageScripts.parseImages(raw))
+        }
+    }
+
+    fun openPageTranslator() {
+        menuOpen = false
+        pageTranslator.openPanel()
+        showPageTranslator = true
+        collectPageText()
+    }
+
+    fun changePageMode(mode: PageTranslationMode) {
+        pageTranslator.setMode(mode)
+        when (mode) {
+            PageTranslationMode.TEXT -> collectPageText()
+            PageTranslationMode.IMAGE -> collectPageImages()
+        }
+    }
+
+    BackHandler(enabled = showPageTranslator) {
+        showPageTranslator = false
+    }
+
+    LaunchedEffect(pageState.translations, pageState.applied, activeTab?.id) {
+        val translations = pageState.translations
+        if (showPageTranslator && translations != null && !pageState.applied) {
+            val filled = MutableList<String?>(pageState.textBlocks.size) { null }
+            translations.forEach { item ->
+                if (item.index in filled.indices) filled[item.index] = item.translated
+            }
+            activeWebView()?.evaluateJavascript(PageScripts.applyTranslationsScript(filled)) { }
+            pageTranslator.markApplied()
+        }
     }
 
     DisposableEffect(Unit) {
@@ -243,7 +306,7 @@ fun BrowserScreen(
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text("Terjemahkan") },
-                        onClick = { menuOpen = false; onOpenTranslator() },
+                        onClick = { openPageTranslator() },
                         modifier = Modifier.testTag("menu-translator"),
                     )
                     DropdownMenuItem(
@@ -299,6 +362,32 @@ fun BrowserScreen(
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
+            }
+
+            if (showPageTranslator) {
+                PageTranslatorPanel(
+                    controller = pageTranslator,
+                    onClose = { showPageTranslator = false },
+                    onTranslateText = { pageTranslator.translateText() },
+                    onRestore = {
+                        activeWebView()?.evaluateJavascript(PageScripts.restoreTextScript()) { }
+                        pageTranslator.restore()
+                    },
+                    onSelectImage = { image ->
+                        val view = activeWebView()
+                        val cookie = runCatching {
+                            CookieManager.getInstance().getCookie(image.src)
+                        }.getOrNull()
+                        pageTranslator.selectImage(
+                            image = image,
+                            referer = activeTab?.url,
+                            userAgent = view?.settings?.userAgentString,
+                            cookie = cookie,
+                        )
+                    },
+                    onModeChange = { changePageMode(it) },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                )
             }
         }
     }

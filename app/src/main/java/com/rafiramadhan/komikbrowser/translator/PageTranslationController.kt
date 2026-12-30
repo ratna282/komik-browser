@@ -88,6 +88,7 @@ class PageTranslationController(
             it.copy(
                 images = images,
                 selectedImage = null,
+                selectedImageBytes = null,
                 imageResult = null,
                 error = null,
             )
@@ -103,6 +104,7 @@ class PageTranslationController(
         _state.update {
             it.copy(
                 selectedImage = image,
+                selectedImageBytes = null,
                 imageResult = null,
                 isLoading = true,
                 error = null,
@@ -113,7 +115,7 @@ class PageTranslationController(
                 val ai = settingsStore.load().ai
                 val loaded = imageLoader.load(image.src, referer, userAgent, cookie)
                 val blocks = gateway.translateImage(ai, loaded.bytes, loaded.mimeType, image.width, image.height)
-                _state.update { it.copy(imageResult = blocks) }
+                _state.update { it.copy(imageResult = blocks, selectedImageBytes = loaded) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiException) {

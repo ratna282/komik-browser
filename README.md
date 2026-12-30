@@ -10,6 +10,8 @@ Browser Android pribadi dengan multi-tab, tab pribadi, search engine, riwayat, u
 - **Adblock uBlockDNS**: DNS lewat VPN DoH (`dns_only`) memakai profil uBlockDNS; DoH URL wajib `https://` dan host `ublockdns.com`.
 - **Proxy HTTP/SOCKS5**: kelola beberapa profil proxy, tes koneksi, lalu aktifkan untuk browser lewat VPN full-tunnel (`full`) di core Rust (smoltcp + relay TCP/UDP DNS).
 - **Penerjemah komik**: terjemahkan teks dan gambar komik memakai endpoint AI kompatibel OpenAI, dengan target bahasa dan instruksi gaya bebas.
+- **Terjemahan halaman web**: menu **Terjemahkan** di browser membuka panel untuk tab aktif. Mode **Teks** mengganti teks halaman langsung di tempat dengan tombol **Kembalikan teks asli**; mode **Gambar** mendeteksi gambar di halaman, mengunduhnya (dengan cookie, referer, dan user-agent tab), lalu menampilkan hasil terjemahan di atas gambar.
+- **Tes koneksi model AI**: tombol **Tes koneksi** di Pengaturan Penerjemah AI menguji Base URL, API key, dan model dari isi form saat ini tanpa harus menyimpan dulu.
 
 ## Prasyarat build
 

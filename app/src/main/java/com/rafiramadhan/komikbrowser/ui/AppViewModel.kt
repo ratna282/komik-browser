@@ -21,6 +21,8 @@ import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.KeyValueStore
 import com.rafiramadhan.komikbrowser.translator.AiClient
 import com.rafiramadhan.komikbrowser.translator.AiGateway
+import com.rafiramadhan.komikbrowser.translator.PageImageLoader
+import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.ProtectedSocketFactory
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
 import com.rafiramadhan.komikbrowser.vpn.BrowserVpnService
@@ -54,6 +56,13 @@ class AppViewModel(
         .build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
+    val pageImageLoader = PageImageLoader(httpClient)
+    val pageTranslatorController = PageTranslationController(
+        viewModelScope,
+        settingsStore,
+        aiClient,
+        pageImageLoader,
+    )
     val vpnManager: VpnManager? = appContext?.let { VpnManager(it) }
 
     fun start() {
