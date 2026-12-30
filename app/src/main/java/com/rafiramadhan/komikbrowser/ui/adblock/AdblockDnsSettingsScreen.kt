@@ -34,6 +34,7 @@ import com.rafiramadhan.komikbrowser.adblock.DohPresets
 fun AdblockDnsSettingsScreen(
     controller: AdblockDnsController,
     modifier: Modifier = Modifier,
+    onApplyDns: (String, Boolean) -> Unit = { _, _ -> },
 ) {
     val state by controller.state.collectAsState()
     var dohUrl by remember { mutableStateOf(state.config.dohUrl) }
@@ -116,7 +117,9 @@ fun AdblockDnsSettingsScreen(
             }
             Button(
                 onClick = {
-                    controller.save(dohUrl, state.config.enabled, state.config.strictMode)
+                    if (controller.save(dohUrl, state.config.enabled, state.config.strictMode)) {
+                        onApplyDns(dohUrl.trim(), state.config.enabled)
+                    }
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("adblock-save"),
             ) {
@@ -124,7 +127,11 @@ fun AdblockDnsSettingsScreen(
             }
         }
         Button(
-            onClick = { controller.saveAndUse(dohUrl, state.config.strictMode) },
+            onClick = {
+                if (controller.saveAndUse(dohUrl, state.config.strictMode)) {
+                    onApplyDns(dohUrl.trim(), true)
+                }
+            },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("adblock-save-use"),
         ) {
             Text("Simpan & Gunakan sebagai DNS")
@@ -144,7 +151,11 @@ fun AdblockDnsSettingsScreen(
         ToggleRow(
             title = "Gunakan sebagai DNS Adblock",
             checked = state.config.enabled,
-            onCheckedChange = { controller.setEnabled(it) },
+            onCheckedChange = { on ->
+                if (controller.setEnabled(on)) {
+                    onApplyDns(state.config.dohUrl, on)
+                }
+            },
             tag = "adblock-enable-toggle",
         )
         ToggleRow(

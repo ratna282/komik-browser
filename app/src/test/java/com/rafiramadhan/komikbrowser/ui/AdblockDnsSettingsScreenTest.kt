@@ -34,7 +34,9 @@ class AdblockDnsSettingsScreenTest {
 
     private lateinit var storage: DnsAdblockStorage
 
-    private fun launch(): AdblockDnsController {
+    private fun launch(
+        onApplyDns: (String, Boolean) -> Unit = { _, _ -> },
+    ): AdblockDnsController {
         storage = DnsAdblockStorage(InMemoryKeyValueStore())
         val controller = AdblockDnsController(
             scope = CoroutineScope(Dispatchers.Unconfined),
@@ -42,12 +44,17 @@ class AdblockDnsSettingsScreenTest {
             aiBaseUrlProvider = { "https://ai.test/v1" },
             lookupFn = { _, _ -> DohLookup(blocked = false, addresses = listOf("1.2.3.4"), ttlSeconds = 60) },
         )
-        compose.setContent { KomikBrowserTheme { AdblockDnsSettingsScreen(controller = controller) } }
+        compose.setContent {
+            KomikBrowserTheme {
+                AdblockDnsSettingsScreen(controller = controller, onApplyDns = onApplyDns)
+            }
+        }
         return controller
     }
 
     @Test fun saveAndUseEnablesToggleAndPersists() {
-        launch()
+        val applied = mutableListOf<Pair<String, Boolean>>()
+        launch(onApplyDns = { url, enabled -> applied += url to enabled })
         compose.onNodeWithTag("adblock-enable-toggle").assertIsOff()
 
         compose.onNodeWithTag("adblock-doh-url").performTextReplacement("https://dns.test/q")
@@ -56,6 +63,7 @@ class AdblockDnsSettingsScreenTest {
 
         assertTrue(storage.loadConfig().enabled)
         assertEquals("https://dns.test/q", storage.loadConfig().dohUrl)
+        assertEquals(listOf("https://dns.test/q" to true), applied)
         compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
         compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
         compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()

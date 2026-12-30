@@ -88,7 +88,7 @@ class UblockDnsOnboardingTest {
         compose.waitForIdle()
         compose.onNodeWithTag("doh-test-button").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("DoH URL harus https dan dari domain ublockdns.com.").assertExists()
+        compose.onNodeWithText("DoH URL harus https dari ublockdns.com, Google, Cloudflare, atau Quad9.").assertExists()
         assertTrue(!called)
     }
 
@@ -110,6 +110,6 @@ class UblockDnsOnboardingTest {
         compose.onNodeWithTag("doh-enable-toggle").performClick()
         compose.waitForIdle()
         assertTrue(saved.isEmpty())
-        compose.onNodeWithText("DoH URL harus https dan dari domain ublockdns.com.").assertExists()
+        compose.onNodeWithText("DoH URL harus https dari ublockdns.com, Google, Cloudflare, atau Quad9.").assertExists()
     }
 }

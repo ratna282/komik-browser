@@ -47,7 +47,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-private const val INVALID_URL_MESSAGE = "DoH URL harus https dan dari domain ublockdns.com."
+private const val INVALID_URL_MESSAGE = "DoH URL harus https dari ublockdns.com, Google, Cloudflare, atau Quad9."
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

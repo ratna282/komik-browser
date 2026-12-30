@@ -44,6 +44,18 @@ class VpnModeResolverTest {
         )
     }
 
+    @Test fun adblockWithPresetDnsStartsDnsOnlyWithPresetUrl() {
+        val google = "https://dns.google/dns-query"
+        val resolution = VpnModeResolver.resolve(
+            settings(adblockEnabled = true, dohUrl = google),
+            emptyList(),
+        )
+        assertEquals(
+            VpnResolution.Start(VpnConfig(VpnMode.DNS_ONLY, google, null)),
+            resolution,
+        )
+    }
+
     @Test fun adblockWithEmptyDohStops() {
         assertEquals(
             VpnResolution.Stop,

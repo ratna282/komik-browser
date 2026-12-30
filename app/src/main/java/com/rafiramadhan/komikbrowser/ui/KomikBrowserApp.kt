@@ -207,7 +207,15 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             }
                         },
                     )
-                    AdblockDnsSettingsScreen(controller = viewModel.dnsAdblockController)
+                    AdblockDnsSettingsScreen(
+                        controller = viewModel.dnsAdblockController,
+                        onApplyDns = { url, enabled ->
+                            viewModel.updateSettings(
+                                viewModel.settings.copy(dohUrl = url, adblockEnabled = enabled),
+                            )
+                            handleVpnResolution(viewModel.syncVpn())
+                        },
+                    )
                 }
                 "bookmarks" -> Column(Modifier.fillMaxSize()) {
                     TopAppBar(

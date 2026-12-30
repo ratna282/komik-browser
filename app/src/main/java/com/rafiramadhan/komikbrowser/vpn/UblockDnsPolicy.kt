@@ -1,5 +1,6 @@
 package com.rafiramadhan.komikbrowser.vpn
 
+import com.rafiramadhan.komikbrowser.adblock.DohPresets
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 object UblockDnsPolicy {
@@ -11,6 +12,7 @@ object UblockDnsPolicy {
         val url = raw.trim().toHttpUrlOrNull() ?: return false
         if (!url.isHttps) return false
         val host = url.host.lowercase()
-        return host == "ublockdns.com" || host.endsWith(".ublockdns.com")
+        if (host == "ublockdns.com" || host.endsWith(".ublockdns.com")) return true
+        return DohPresets.options.any { it.url.toHttpUrlOrNull()?.host == host }
     }
 }
