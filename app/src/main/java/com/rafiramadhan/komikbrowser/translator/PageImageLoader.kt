@@ -30,7 +30,16 @@ open class PageImageLoader(private val httpClient: OkHttpClient) {
                 if (!response.isSuccessful) throw AiException(ERROR_MESSAGE)
                 val body = response.body ?: throw AiException(ERROR_MESSAGE)
                 if (body.contentLength() > MAX_BYTES) throw AiException(ERROR_MESSAGE)
-                val bytes = body.bytes()
+                val source = body.source()
+                val buffer = okio.Buffer()
+                var total = 0L
+                while (true) {
+                    val read = source.read(buffer, 8 * 1024L)
+                    if (read == -1L) break
+                    total += read
+                    if (total > MAX_BYTES) throw AiException(ERROR_MESSAGE)
+                }
+                val bytes = buffer.readByteArray()
                 if (bytes.isEmpty() || bytes.size > MAX_BYTES) throw AiException(ERROR_MESSAGE)
                 val headerMime = response.header("Content-Type")
                     ?.substringBefore(';')

@@ -276,6 +276,7 @@ fun BrowserScreen(
                     val tab = activeTab ?: return@IconButton
                     val target = tab.url
                     if (target != null) {
+                        showPageTranslator = false
                         webViews[tab.id]?.reload()
                     }
                 },

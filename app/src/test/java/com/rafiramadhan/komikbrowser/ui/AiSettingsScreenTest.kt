@@ -156,6 +156,21 @@ class AiSettingsScreenTest {
         compose.onNodeWithText("HTTP 401: invalid api key").assertExists()
     }
 
+    @Test fun validationFailureClearsPreviousConnectionSuccess() {
+        launch()
+
+        compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Model terhubung.").assertExists()
+
+        compose.onNodeWithTag("ai-model").performScrollTo().performTextReplacement("  ")
+        compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Model wajib diisi.").assertExists()
+        compose.onNodeWithText("Model terhubung.").assertDoesNotExist()
+    }
+
     @Test fun testConnectionRejectsBlankModelWithoutCallingGateway() {
         launch()
 

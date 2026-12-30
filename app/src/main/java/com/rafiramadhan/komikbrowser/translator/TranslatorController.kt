@@ -130,6 +130,10 @@ class TranslatorController(
         }
     }
 
+    fun clearConnectionMessage() {
+        _state.update { it.copy(connectionMessage = null, connectionOk = false) }
+    }
+
     fun clearError() {
         _state.update { it.copy(error = null) }
     }

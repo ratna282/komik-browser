@@ -105,4 +105,19 @@ class PageImageLoaderTest {
         assertTrue(error is AiException)
         assertEquals("Gagal mengunduh gambar halaman.", error!!.message)
     }
+
+    @Test fun loadRejectsChunkedBodyLargerThanLimit() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setChunkedBody(Buffer().write(ByteArray(PageImageLoader.MAX_BYTES + 1)), 64 * 1024),
+        )
+
+        val error = runCatching {
+            runBlocking { loader.load(server.url("/img/big-stream.jpg").toString(), null, null, null) }
+        }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertEquals("Gagal mengunduh gambar halaman.", error!!.message)
+    }
 }

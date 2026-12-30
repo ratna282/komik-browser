@@ -132,8 +132,13 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
         return try {
             val choices = JSONObject(body).optJSONArray("choices")
                 ?: throw AiException(INVALID_RESPONSE)
-            val content = choices.optJSONObject(0)?.optJSONObject("message")?.optString("content")
-            if (content == null) throw AiException(INVALID_RESPONSE)
+            val message = choices.optJSONObject(0)?.optJSONObject("message")
+            val content = if (message != null && message.has("content") && !message.isNull("content")) {
+                message.optString("content")
+            } else {
+                null
+            }
+            if (content.isNullOrBlank()) throw AiException(INVALID_RESPONSE)
             content
         } catch (e: AiException) {
             throw e

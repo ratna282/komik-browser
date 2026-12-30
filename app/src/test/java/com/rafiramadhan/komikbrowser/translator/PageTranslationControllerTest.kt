@@ -4,6 +4,7 @@ import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -25,8 +26,10 @@ class PageTranslationControllerTest {
     private class FakeGateway : AiGateway {
         var pageResult: List<String?> = emptyList()
         var pageError: Exception? = null
+        var pageGate: CompletableDeferred<Unit>? = null
         var imageResult: List<TranslationBlock> = emptyList()
         var imageError: Exception? = null
+        var imageGate: CompletableDeferred<Unit>? = null
         val pageCalls = mutableListOf<Pair<AiSettings, List<String>>>()
         var loadingDuringPageCall: Boolean? = null
         var loadingDuringImageCall: Boolean? = null
@@ -42,6 +45,7 @@ class PageTranslationControllerTest {
             height: Int,
         ): List<TranslationBlock> {
             loadingDuringImageCall = controller?.state?.value?.isLoading
+            imageGate?.await()
             imageError?.let { throw it }
             return imageResult
         }
@@ -51,6 +55,7 @@ class PageTranslationControllerTest {
         override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
             pageCalls += settings to blocks
             loadingDuringPageCall = controller?.state?.value?.isLoading
+            pageGate?.await()
             pageError?.let { throw it }
             return pageResult
         }
@@ -171,6 +176,48 @@ class PageTranslationControllerTest {
             loader.calls.single(),
         )
         assertEquals(true, gateway.loadingDuringImageCall)
+    }
+
+    @Test fun openPanelAndNewBlocksDiscardInFlightTextResult() = runTest {
+        val controller = newController()
+        val gate = CompletableDeferred<Unit>()
+        gateway.pageGate = gate
+        gateway.pageResult = listOf("Old")
+        controller.onTextBlocks(listOf("Lama"))
+
+        controller.translateText()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isLoading)
+
+        controller.openPanel()
+        controller.onTextBlocks(listOf("Baru"))
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertNull(state.translations)
+        assertFalse(state.isLoading)
+        assertFalse(state.applied)
+    }
+
+    @Test fun openPanelDiscardsInFlightImageResult() = runTest {
+        val controller = newController()
+        val gate = CompletableDeferred<Unit>()
+        gateway.imageGate = gate
+        gateway.imageResult = listOf(TranslationBlock(BlockRect(0f, 0f, 100f, 100f), "Halo", "Hello"))
+
+        controller.selectImage(PageImage("https://s.test/a.jpg", 800, 1200))
+        advanceUntilIdle()
+        assertTrue(controller.state.value.isLoading)
+
+        controller.openPanel()
+        gate.complete(Unit)
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertNull(state.imageResult)
+        assertNull(state.selectedImage)
+        assertFalse(state.isLoading)
     }
 
     @Test fun selectImageSurfacesLoaderAndGatewayErrors() = runTest {

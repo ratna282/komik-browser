@@ -168,6 +168,21 @@ class AiClientTest {
         assertTrue(error is AiException)
     }
 
+    @Test fun testConnectionRejectsMissingOrBlankContent() {
+        listOf(
+            "{\"choices\":[{\"message\":{}}]}",
+            "{\"choices\":[{\"message\":{\"content\":\"   \"}}]}",
+            "{\"choices\":[]}",
+        ).forEach { body ->
+            server.enqueue(MockResponse().setResponseCode(200).setBody(body))
+
+            val error = runCatching { runBlocking { client.testConnection(settings) } }.exceptionOrNull()
+
+            assertTrue("body=$body error=$error", error is AiException)
+            assertEquals("Respons model bukan JSON yang valid.", error!!.message)
+        }
+    }
+
     @Test fun translatePageTextSendsNumberedBlocksAndParsesTranslations() {
         val content = "{\"translations\":[{\"id\":0,\"text\":\"Hello\"},{\"id\":1,\"text\":\"World\"}]}"
         server.enqueue(

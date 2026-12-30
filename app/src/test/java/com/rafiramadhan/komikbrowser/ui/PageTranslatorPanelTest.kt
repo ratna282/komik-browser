@@ -3,6 +3,7 @@ package com.rafiramadhan.komikbrowser.ui
 import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -205,7 +206,9 @@ class PageTranslatorPanelTest {
         compose.onNodeWithTag("page-translator-image-1").assertExists()
 
         compose.onNodeWithTag("page-translator-image-0").performClick()
-        compose.waitForIdle()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.onAllNodesWithTag("translator-overlay-text").fetchSemanticsNodes().isNotEmpty()
+        }
 
         compose.onNodeWithTag("translator-overlay-text").assertExists()
         compose.onNodeWithText("Halo → Hello").assertExists()

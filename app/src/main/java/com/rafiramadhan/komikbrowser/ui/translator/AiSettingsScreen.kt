@@ -30,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
@@ -162,6 +163,8 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
                                 styleInstruction = styleInstruction.trim(),
                             ),
                         )
+                    } else {
+                        controller.clearConnectionMessage()
                     }
                 },
                 enabled = !state.isTestingConnection,
@@ -175,7 +178,7 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
             state.connectionMessage?.let { message ->
                 Text(
                     message,
-                    color = if (state.connectionOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    color = if (state.connectionOk) Color(0xFF2E7D32) else MaterialTheme.colorScheme.error,
                 )
             }
             if (state.availableModels.isNotEmpty()) {

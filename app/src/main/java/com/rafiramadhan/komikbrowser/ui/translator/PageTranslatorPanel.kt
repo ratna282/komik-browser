@@ -28,9 +28,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextOverflow
@@ -38,6 +39,8 @@ import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.translator.PageImage
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -172,16 +175,19 @@ fun PageTranslatorPanel(
 
                     val selected = state.selectedImage
                     val bytes = state.selectedImageBytes
-                    val bitmap = remember(bytes) {
-                        bytes?.let {
-                            runCatching {
-                                BitmapFactory.decodeByteArray(it.bytes, 0, it.bytes.size)?.asImageBitmap()
-                            }.getOrNull()
+                    val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = bytes) {
+                        value = if (bytes == null) {
+                            null
+                        } else {
+                            withContext(Dispatchers.Default) {
+                                runCatching { decodePreview(bytes.bytes) }.getOrNull()
+                            }
                         }
                     }
-                    if (selected != null && bitmap != null) {
+                    val preview = bitmap
+                    if (selected != null && preview != null) {
                         ComicOverlay(
-                            image = bitmap,
+                            image = preview,
                             imageWidth = selected.width,
                             imageHeight = selected.height,
                             blocks = state.imageResult.orEmpty(),
@@ -210,3 +216,15 @@ fun PageTranslatorPanel(
 
 private fun shortUrl(url: String): String =
     if (url.length <= 60) url else url.take(57) + "..."
+
+private fun decodePreview(bytes: ByteArray, maxDimension: Int = 1280): ImageBitmap? {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+    var sample = 1
+    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
+        sample *= 2
+    }
+    val options = BitmapFactory.Options().apply { inSampleSize = sample }
+    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+}
