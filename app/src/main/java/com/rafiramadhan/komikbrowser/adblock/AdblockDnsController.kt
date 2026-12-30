@@ -18,7 +18,6 @@ class AdblockDnsController(
     private val resolver: DohDnsResolver = DohDnsResolver(OkHttpClient()),
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val aiBaseUrlProvider: () -> String = { "" },
-    private val fetchList: suspend (String) -> String = { throw AdblockException("Gagal mengambil daftar filter.") },
     private val lookupFn: suspend (String, String) -> DohLookup = { url, host -> resolver.lookup(url, host) },
     private val cachedLookupFn: (String) -> DohLookup? = { host -> resolver.cached(host) },
 ) {
@@ -31,11 +30,8 @@ class AdblockDnsController(
     )
     val state: StateFlow<AdblockDnsState> = _state.asStateFlow()
 
-    @Volatile
-    private var compiledText: String? = null
-
-    @Volatile
-    private var compiledRules: UblockRules = UblockRules()
+    private val pendingHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val failedHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var testJob: Job? = null
 
@@ -49,19 +45,6 @@ class AdblockDnsController(
             testOk = _state.value.testOk,
             dnsHealthy = _state.value.dnsHealthy,
         )
-        invalidateRules()
-    }
-
-    private fun invalidateRules() {
-        compiledText = null
-    }
-
-    private fun rulesFor(text: String): UblockRules {
-        if (compiledText != text) {
-            compiledRules = UblockFilterMatcher.compile(text)
-            compiledText = text
-        }
-        return compiledRules
     }
 
     fun validateDohUrl(raw: String): String? {
@@ -128,7 +111,6 @@ class AdblockDnsController(
 
     fun save(
         rawUrl: String,
-        filterText: String,
         enabled: Boolean,
         strictMode: Boolean,
     ): Boolean {
@@ -138,15 +120,14 @@ class AdblockDnsController(
             _state.update { it.copy(testMessage = error, testOk = false) }
             return false
         }
+        failedHosts.clear()
         val previous = storage.loadConfig()
         val next = previous.copy(
             dohUrl = url,
-            filterText = filterText,
             enabled = enabled,
             strictMode = strictMode,
         )
         storage.saveConfig(next)
-        invalidateRules()
         _state.update {
             it.copy(
                 config = next,
@@ -157,8 +138,8 @@ class AdblockDnsController(
         return true
     }
 
-    fun saveAndUse(rawUrl: String, filterText: String, strictMode: Boolean): Boolean =
-        save(rawUrl, filterText, enabled = true, strictMode = strictMode)
+    fun saveAndUse(rawUrl: String, strictMode: Boolean): Boolean =
+        save(rawUrl, enabled = true, strictMode = strictMode)
 
     fun setEnabled(enabled: Boolean): Boolean {
         val current = storage.loadConfig()
@@ -180,41 +161,6 @@ class AdblockDnsController(
         val next = current.copy(strictMode = strict)
         storage.saveConfig(next)
         _state.update { it.copy(config = next, dnsHealthy = if (strict) it.dnsHealthy else true) }
-    }
-
-    fun updateFilters(url: String) {
-        val target = url.trim()
-        if (!target.startsWith("https://") && !target.startsWith("http://")) {
-            _state.update { it.copy(testMessage = "URL daftar filter harus http:// atau https://.", testOk = false) }
-            return
-        }
-        scope.launch {
-            try {
-                val text = fetchList(target)
-                val lines = text.lines().count { it.isNotBlank() }
-                val next = storage.loadConfig().let { config ->
-                    config.copy(
-                        filterText = text,
-                        filterUrls = (listOf(target) + config.filterUrls.filterNot { it == target }).take(10),
-                    )
-                }
-                storage.saveConfig(next)
-                invalidateRules()
-                _state.update {
-                    it.copy(
-                        config = next,
-                        testMessage = "Daftar filter diperbarui ($lines baris).",
-                        testOk = true,
-                    )
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                _state.update {
-                    it.copy(testMessage = e.message ?: "Gagal mengambil daftar filter.", testOk = false)
-                }
-            }
-        }
     }
 
     fun isWhitelisted(host: String): Boolean {
@@ -253,7 +199,26 @@ class AdblockDnsController(
         if (normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1") return false
         if (pageHost != null && isWhitelisted(pageHost)) return false
         if (isWhitelisted(normalized) || isBypassedHost(normalized)) return false
-        return UblockFilterMatcher.matches(rulesFor(config.filterText), normalized)
+        cachedLookupFn(normalized)?.let { return it.blocked }
+        if (config.strictMode && normalized in failedHosts) return true
+        warmHost(normalized)
+        return false
+    }
+
+    private fun warmHost(normalizedHost: String) {
+        if (cachedLookupFn(normalizedHost) != null) return
+        if (!pendingHosts.add(normalizedHost)) return
+        scope.launch {
+            try {
+                resolveHost(normalizedHost)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // resolveHost already records failures; warm-up must never crash callers.
+            } finally {
+                pendingHosts.remove(normalizedHost)
+            }
+        }
     }
 
     fun onRequestBlocked() {
@@ -269,12 +234,14 @@ class AdblockDnsController(
         if (normalized.isEmpty() || isBypassedHost(normalized) || isWhitelisted(normalized)) return null
         return try {
             val result = lookupFn(config.dohUrl, normalized)
+            failedHosts.remove(normalized)
             _state.update { it.copy(dnsHealthy = true) }
             result
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (config.strictMode) {
+                failedHosts += normalized
                 DohLookup(blocked = true, addresses = emptyList(), ttlSeconds = 0)
             } else {
                 _state.update {
@@ -288,16 +255,7 @@ class AdblockDnsController(
         }
     }
 
-    fun shouldBlockSync(host: String, pageHost: String? = null): Boolean {
-        if (isHostBlocked(host, pageHost)) return true
-        val config = _state.value.config
-        if (!config.enabled) return false
-        val normalized = normalizeHost(host)
-        if (normalized.isEmpty() || isBypassedHost(normalized)) return false
-        if (pageHost != null && isWhitelisted(pageHost)) return false
-        if (isWhitelisted(normalized)) return false
-        return cachedLookupFn(normalized)?.blocked == true
-    }
+    fun shouldBlockSync(host: String, pageHost: String? = null): Boolean = isHostBlocked(host, pageHost)
 
     private fun normalizeHost(host: String): String {
         val trimmed = host.trim().lowercase().removePrefix("[").substringBefore("]")

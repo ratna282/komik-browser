@@ -27,9 +27,7 @@ class AdblockDnsControllerTest {
     private var lookupResult = DohLookup(blocked = false, addresses = listOf("1.2.3.4"), ttlSeconds = 60)
     private var gate: CompletableDeferred<Unit>? = null
     private var cachedBlocked: String? = null
-    private var listError: Exception? = null
-    private var listText = "||iklan.test^"
-    private val fetchedUrls = mutableListOf<String>()
+    private val lookupHosts = mutableListOf<String>()
 
     private fun TestScope.newController(aiBaseUrl: String = "https://ai.test/v1"): AdblockDnsController =
         AdblockDnsController(
@@ -37,12 +35,8 @@ class AdblockDnsControllerTest {
             storage = storage,
             clockMs = { now },
             aiBaseUrlProvider = { aiBaseUrl },
-            fetchList = { url ->
-                fetchedUrls += url
-                listError?.let { throw it }
-                listText
-            },
-            lookupFn = { _, _ ->
+            lookupFn = { _, host ->
+                lookupHosts += host
                 gate?.await()
                 now += lookupDelay
                 lookupError?.let { throw it }
@@ -106,14 +100,13 @@ class AdblockDnsControllerTest {
 
     @Test fun saveValidatesPersistsAndRejectsInvalid() = runTest {
         val controller = newController()
-        assertFalse(controller.save("http://dns.test/q", "||x.test^", enabled = true, strictMode = false))
+        assertFalse(controller.save("http://dns.test/q", enabled = true, strictMode = false))
         assertFalse(storage.loadConfig().enabled)
         assertTrue(controller.state.value.testMessage!!.contains("HTTPS"))
 
-        assertTrue(controller.save("https://dns.test/q", "||iklan.test^", enabled = false, strictMode = true))
+        assertTrue(controller.save("https://dns.test/q", enabled = false, strictMode = true))
         val saved = storage.loadConfig()
         assertEquals("https://dns.test/q", saved.dohUrl)
-        assertEquals("||iklan.test^", saved.filterText)
         assertFalse(saved.enabled)
         assertTrue(saved.strictMode)
         assertEquals(saved, controller.state.value.config)
@@ -121,11 +114,13 @@ class AdblockDnsControllerTest {
 
     @Test fun saveAndUseActivatesImmediately() = runTest {
         val controller = newController()
-        assertTrue(controller.saveAndUse("https://dns.test/q", "||iklan.test^", strictMode = false))
+        assertTrue(controller.saveAndUse("https://dns.test/q", strictMode = false))
         assertTrue(controller.state.value.config.enabled)
+        cachedBlocked = "iklan.test"
         assertTrue(controller.isHostBlocked("iklan.test"))
-        assertTrue(controller.isHostBlocked("sub.iklan.test"))
         assertFalse(controller.isHostBlocked("aman.test"))
+        advanceUntilIdle()
+        cacheCleanup()
     }
 
     @Test fun enableRequiresValidStoredUrl() = runTest {
@@ -134,7 +129,7 @@ class AdblockDnsControllerTest {
         assertFalse(controller.state.value.config.enabled)
         assertTrue(controller.state.value.testMessage!!.contains("wajib diisi"))
 
-        controller.save("https://dns.test/q", "||iklan.test^", enabled = false, strictMode = false)
+        controller.save("https://dns.test/q", enabled = false, strictMode = false)
         assertTrue(controller.setEnabled(true))
         assertTrue(controller.state.value.config.enabled)
         assertTrue(controller.setEnabled(false))
@@ -143,14 +138,15 @@ class AdblockDnsControllerTest {
 
     @Test fun whitelistBypassAiAndLocalHosts() = runTest {
         val controller = newController(aiBaseUrl = "https://api.ai.test/v1")
-        controller.saveAndUse("https://dns.test/q", "||iklan.test^\n||ai.test^\n||dns.test^", strictMode = false)
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
+        cachedBlocked = "iklan.test"
 
         assertTrue(controller.isHostBlocked("iklan.test"))
         assertFalse(controller.isHostBlocked("localhost"))
         assertFalse(controller.isHostBlocked("127.0.0.1"))
         assertFalse(controller.isHostBlocked("dns.test"))
         assertFalse(controller.isHostBlocked("api.ai.test"))
-        assertTrue(controller.isHostBlocked("sub.iklan.test", pageHost = "situs.test"))
+        assertFalse(controller.isHostBlocked("sub.iklan.test", pageHost = "situs.test"))
 
         controller.toggleSiteWhitelist("situs.test")
         assertTrue(controller.isWhitelisted("situs.test"))
@@ -159,12 +155,16 @@ class AdblockDnsControllerTest {
 
         controller.toggleSiteWhitelist("situs.test")
         assertFalse(controller.isWhitelisted("situs.test"))
+        advanceUntilIdle()
+        cacheCleanup()
     }
 
     @Test fun disabledConfigNeverBlocks() = runTest {
         val controller = newController()
-        controller.save("https://dns.test/q", "||iklan.test^", enabled = false, strictMode = false)
+        controller.save("https://dns.test/q", enabled = false, strictMode = false)
         assertFalse(controller.isHostBlocked("iklan.test"))
+        advanceUntilIdle()
+        assertTrue(lookupHosts.isEmpty())
         assertNull(controller.resolveHost("iklan.test"))
     }
 
@@ -178,30 +178,37 @@ class AdblockDnsControllerTest {
         assertEquals(2, controller.state.value.blockedCount)
     }
 
-    @Test fun updateFiltersFetchesPersistsAndReportsErrors() = runTest {
+    @Test fun unknownHostWarmsCacheThenBlocksWhenDnsSaysBlocked() = runTest {
         val controller = newController()
-        controller.updateFilters("ftp://list.test/hosts")
-        advanceUntilIdle()
-        assertFalse(controller.state.value.testOk)
-        assertTrue(controller.state.value.testMessage!!.contains("http"))
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
+        lookupResult = DohLookup(blocked = true, addresses = emptyList(), ttlSeconds = 60)
 
-        controller.updateFilters("https://list.test/hosts.txt")
+        // First sync check: nothing cached yet, request is allowed but a
+        // background DNS lookup must start.
+        assertFalse(controller.isHostBlocked("iklan.test"))
         advanceUntilIdle()
-        assertEquals(listOf("https://list.test/hosts.txt"), fetchedUrls)
-        assertTrue(storage.loadConfig().filterText.contains("iklan.test"))
-        assertTrue(controller.state.value.testOk)
-        assertTrue(controller.state.value.testMessage!!.contains("1 baris"))
+        assertEquals(listOf("iklan.test"), lookupHosts)
 
-        listError = AdblockException("Gagal mengambil daftar filter: HTTP 404")
-        controller.updateFilters("https://list.test/lain.txt")
+        // Once the resolver cache holds the blocked answer, sync checks block.
+        cachedBlocked = "iklan.test"
+        assertTrue(controller.isHostBlocked("iklan.test"))
+        cacheCleanup()
+        lookupResult = DohLookup(blocked = false, addresses = listOf("1.2.3.4"), ttlSeconds = 60)
+    }
+
+    @Test fun strictModeBlocksHostAfterWarmLookupFails() = runTest {
+        val controller = newController()
+        controller.saveAndUse("https://dns.test/q", strictMode = true)
+        lookupError = AdblockException("Gagal menghubungi server DNS.")
+        assertFalse(controller.isHostBlocked("iklan.test"))
         advanceUntilIdle()
-        assertFalse(controller.state.value.testOk)
-        assertEquals("Gagal mengambil daftar filter: HTTP 404", controller.state.value.testMessage)
+        assertTrue(controller.isHostBlocked("iklan.test"))
+        lookupError = null
     }
 
     @Test fun resolveHostFailOpenWithWarningAndStrictFailClosed() = runTest {
         val controller = newController()
-        controller.saveAndUse("https://dns.test/q", "", strictMode = false)
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
         lookupError = AdblockException("Gagal menghubungi server DNS.")
         val loose = controller.resolveHost("a.test")
         assertEquals(DohLookup(false, emptyList(), 0), loose)
@@ -209,12 +216,12 @@ class AdblockDnsControllerTest {
         advanceUntilIdle()
         assertTrue(controller.state.value.testMessage!!.contains("DNS Adblock gagal"))
 
-        controller.saveAndUse("https://dns.test/q", "", strictMode = true)
+        controller.saveAndUse("https://dns.test/q", strictMode = true)
         val strict = controller.resolveHost("a.test")
         assertTrue(strict!!.blocked)
 
         lookupError = null
-        controller.saveAndUse("https://dns.test/q", "", strictMode = false)
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
         val ok = controller.resolveHost("a.test")
         assertFalse(ok!!.blocked)
         assertTrue(controller.state.value.dnsHealthy)
@@ -222,8 +229,9 @@ class AdblockDnsControllerTest {
 
     @Test fun shouldBlockSyncUsesCachedDohResult() = runTest {
         val controller = newController()
-        controller.saveAndUse("https://dns.test/q", "||iklan.test^", strictMode = false)
-        assertTrue(controller.shouldBlockSync("iklan.test", pageHost = "halaman.test"))
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
+        assertFalse(controller.shouldBlockSync("iklan.test", pageHost = "halaman.test"))
+        advanceUntilIdle()
         assertFalse(controller.shouldBlockSync("cdn.test", pageHost = "halaman.test"))
         cachedBlocked = "cdn.test"
         assertTrue(controller.shouldBlockSync("cdn.test", pageHost = "halaman.test"))

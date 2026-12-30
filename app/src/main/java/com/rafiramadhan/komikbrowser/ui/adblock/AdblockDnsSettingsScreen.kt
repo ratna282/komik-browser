@@ -36,15 +36,11 @@ fun AdblockDnsSettingsScreen(
 ) {
     val state by controller.state.collectAsState()
     var dohUrl by remember { mutableStateOf(state.config.dohUrl) }
-    var filters by remember { mutableStateOf(state.config.filterText) }
-    var listUrl by remember { mutableStateOf(state.config.filterUrls.firstOrNull().orEmpty()) }
     var initialized by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         if (!initialized) {
             dohUrl = controller.state.value.config.dohUrl
-            filters = controller.state.value.config.filterText
-            listUrl = controller.state.value.config.filterUrls.firstOrNull().orEmpty()
             initialized = true
         }
     }
@@ -58,7 +54,7 @@ fun AdblockDnsSettingsScreen(
     ) {
         Text("Adblock & DNS (Browser)", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Blokir iklan langsung di browser memakai daftar filter dan DNS-over-HTTPS. Tidak perlu VPN.",
+            "Blokir iklan langsung di browser memakai DNS-over-HTTPS. Pemblokiran mengikuti daftar filter dan aturan pada profil DNS Anda di dashboard uBlockDNS. Tidak perlu VPN.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -84,7 +80,7 @@ fun AdblockDnsSettingsScreen(
             }
             Button(
                 onClick = {
-                    controller.save(dohUrl, filters, state.config.enabled, state.config.strictMode)
+                    controller.save(dohUrl, state.config.enabled, state.config.strictMode)
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("adblock-save"),
             ) {
@@ -92,7 +88,7 @@ fun AdblockDnsSettingsScreen(
             }
         }
         Button(
-            onClick = { controller.saveAndUse(dohUrl, filters, state.config.strictMode) },
+            onClick = { controller.saveAndUse(dohUrl, state.config.strictMode) },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("adblock-save-use"),
         ) {
             Text("Simpan & Gunakan sebagai DNS")
@@ -128,29 +124,6 @@ fun AdblockDnsSettingsScreen(
             style = MaterialTheme.typography.bodyMedium,
             modifier = Modifier.testTag("adblock-counter"),
         )
-
-        Text("Daftar filter", style = MaterialTheme.typography.titleMedium)
-        OutlinedTextField(
-            value = filters,
-            onValueChange = { filters = it },
-            label = { Text("Filter (format hosts / ||domain^ / @@||domain^)") },
-            minLines = 4,
-            modifier = Modifier.fillMaxWidth().testTag("adblock-filters"),
-        )
-        OutlinedTextField(
-            value = listUrl,
-            onValueChange = { listUrl = it },
-            label = { Text("URL daftar filter") },
-            placeholder = { Text("https://contoh.test/hosts.txt") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("adblock-filter-url"),
-        )
-        OutlinedButton(
-            onClick = { controller.updateFilters(listUrl) },
-            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("adblock-update-filters"),
-        ) {
-            Text("Perbarui daftar filter")
-        }
 
         if (state.whitelist.isNotEmpty()) {
             Text("Situs diizinkan", style = MaterialTheme.typography.titleMedium)

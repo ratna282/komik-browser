@@ -8,7 +8,6 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
-import com.rafiramadhan.komikbrowser.adblock.AdblockException
 import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
 import com.rafiramadhan.komikbrowser.adblock.DohDnsResolver
 import com.rafiramadhan.komikbrowser.browser.Bookmark
@@ -76,7 +75,6 @@ class AppViewModel(
         storage = DnsAdblockStorage(store),
         resolver = DohDnsResolver(httpClient),
         aiBaseUrlProvider = { settingsStore.load().ai.baseUrl },
-        fetchList = { url -> fetchFilterList(url) },
     )
     val pageImageLoader = PageImageLoader(httpClient) { host -> dnsAdblockController.isHostBlocked(host) }
     val pageTranslatorController = PageTranslationController(
@@ -133,17 +131,6 @@ class AppViewModel(
         refreshProxies()
         if (settings.activeProxyId == id) {
             updateSettings(settings.copy(activeProxyId = null, proxyEnabled = false))
-        }
-    }
-
-    private suspend fun fetchFilterList(url: String): String = withContext(Dispatchers.IO) {
-        val request = runCatching { Request.Builder().url(url).get().build() }.getOrNull()
-            ?: throw AdblockException("URL daftar filter tidak valid.")
-        httpClient.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw AdblockException("Gagal mengambil daftar filter: HTTP ${response.code}")
-            val body = response.body?.string().orEmpty()
-            if (body.length > MAX_FILTER_LIST_CHARS) throw AdblockException("Daftar filter terlalu besar.")
-            body
         }
     }
 
@@ -207,6 +194,5 @@ class AppViewModel(
     companion object {
         const val TABS_KEY = "tabs_v1"
         const val TABS_V2_KEY = "tabs_v2"
-        const val MAX_FILTER_LIST_CHARS = 5 * 1024 * 1024
     }
 }

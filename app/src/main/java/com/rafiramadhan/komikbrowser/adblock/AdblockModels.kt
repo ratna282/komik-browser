@@ -4,18 +4,7 @@ data class AdblockConfig(
     val dohUrl: String = "",
     val enabled: Boolean = false,
     val strictMode: Boolean = false,
-    val filterText: String = DEFAULT_FILTERS,
-    val filterUrls: List<String> = emptyList(),
-) {
-    companion object {
-        const val DEFAULT_FILTERS = """! Daftar filter bawaan
-||doubleclick.net^
-||googlesyndication.com^
-||googleadservices.com^
-||adservice.google.com^
-"""
-    }
-}
+)
 
 data class AdblockDnsState(
     val config: AdblockConfig = AdblockConfig(),

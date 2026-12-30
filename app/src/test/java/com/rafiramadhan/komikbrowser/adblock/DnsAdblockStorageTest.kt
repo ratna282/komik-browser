@@ -20,17 +20,24 @@ class DnsAdblockStorageTest {
         assertFalse(defaults.enabled)
         assertFalse(defaults.strictMode)
         assertEquals("", defaults.dohUrl)
-        assertTrue(defaults.filterText.contains("||doubleclick.net^"))
 
         val config = AdblockConfig(
             dohUrl = "https://dns.example/dns-query",
             enabled = true,
             strictMode = true,
-            filterText = "||iklan.test^",
-            filterUrls = listOf("https://list.test/hosts.txt"),
         )
         storage.saveConfig(config)
         assertEquals(config, DnsAdblockStorage(store).loadConfig())
+    }
+
+    @Test fun legacyFilterKeysAreIgnored() {
+        store.putString(
+            DnsAdblockStorage.CONFIG_KEY,
+            """{"dohUrl":"https://dns.example/dns-query","enabled":true,"strictMode":false,"filterText":"||iklan.test^","filterUrls":["https://list.test/hosts.txt"]}""",
+        )
+        val loaded = storage.loadConfig()
+        assertEquals("https://dns.example/dns-query", loaded.dohUrl)
+        assertTrue(loaded.enabled)
     }
 
     @Test fun corruptConfigFallsBackToDefaults() {

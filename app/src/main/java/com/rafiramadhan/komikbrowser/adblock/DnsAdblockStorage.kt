@@ -9,31 +9,19 @@ class DnsAdblockStorage(private val store: KeyValueStore) {
         val raw = store.getString(CONFIG_KEY) ?: return AdblockConfig()
         return runCatching {
             val json = JSONObject(raw)
-            val urls = json.optJSONArray("filterUrls") ?: JSONArray()
-            val list = mutableListOf<String>()
-            for (i in 0 until urls.length()) {
-                val url = urls.optString(i).trim()
-                if (url.isNotEmpty()) list += url
-            }
             AdblockConfig(
                 dohUrl = json.optString("dohUrl"),
                 enabled = json.optBoolean("enabled", false),
                 strictMode = json.optBoolean("strictMode", false),
-                filterText = if (json.has("filterText")) json.optString("filterText") else AdblockConfig.DEFAULT_FILTERS,
-                filterUrls = list,
             )
         }.getOrDefault(AdblockConfig())
     }
 
     fun saveConfig(config: AdblockConfig) {
-        val urls = JSONArray()
-        config.filterUrls.forEach { urls.put(it) }
         val json = JSONObject()
             .put("dohUrl", config.dohUrl)
             .put("enabled", config.enabled)
             .put("strictMode", config.strictMode)
-            .put("filterText", config.filterText)
-            .put("filterUrls", urls)
         store.putString(CONFIG_KEY, json.toString())
     }
 

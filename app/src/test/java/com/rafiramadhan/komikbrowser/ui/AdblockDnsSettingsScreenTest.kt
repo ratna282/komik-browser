@@ -40,7 +40,6 @@ class AdblockDnsSettingsScreenTest {
             scope = CoroutineScope(Dispatchers.Unconfined),
             storage = storage,
             aiBaseUrlProvider = { "https://ai.test/v1" },
-            fetchList = { "||iklan.test^\n||ads.test^" },
             lookupFn = { _, _ -> DohLookup(blocked = false, addresses = listOf("1.2.3.4"), ttlSeconds = 60) },
         )
         compose.setContent { KomikBrowserTheme { AdblockDnsSettingsScreen(controller = controller) } }
@@ -52,13 +51,15 @@ class AdblockDnsSettingsScreenTest {
         compose.onNodeWithTag("adblock-enable-toggle").assertIsOff()
 
         compose.onNodeWithTag("adblock-doh-url").performTextReplacement("https://dns.test/q")
-        compose.onNodeWithTag("adblock-filters").performScrollTo().performTextReplacement("||iklan.test^")
         compose.onNodeWithTag("adblock-save-use").performScrollTo().performClick()
         compose.waitForIdle()
 
         assertTrue(storage.loadConfig().enabled)
         assertEquals("https://dns.test/q", storage.loadConfig().dohUrl)
-        assertEquals("||iklan.test^", storage.loadConfig().filterText)
+        compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
+        compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
+        compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()
+        compose.onNodeWithText("dashboard uBlockDNS", substring = true).assertExists()
         compose.onNodeWithTag("adblock-enable-toggle").assertIsOn()
         compose.onNodeWithText("Pengaturan adblock disimpan.").assertExists()
     }
@@ -101,13 +102,10 @@ class AdblockDnsSettingsScreenTest {
         assertTrue(storage.whitelist().isEmpty())
     }
 
-    @Test fun updateFiltersFetchesFromUrl() {
+    @Test fun filterListUiIsRemoved() {
         launch()
-        compose.onNodeWithTag("adblock-filter-url").performScrollTo().performTextReplacement("https://list.test/hosts.txt")
-        compose.onNodeWithTag("adblock-update-filters").performScrollTo().performClick()
-        compose.waitForIdle()
-
-        assertEquals("||iklan.test^\n||ads.test^", storage.loadConfig().filterText)
-        compose.onNodeWithText("Daftar filter diperbarui (2 baris).", substring = true).assertExists()
+        compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
+        compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
+        compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()
     }
 }
