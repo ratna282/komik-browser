@@ -36,6 +36,9 @@ fun SettingsScreen(
     onOpenProxy: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenTranslator: () -> Unit = {},
+    onOpenBrowserSettings: () -> Unit = {},
+    onOpenBookmarks: () -> Unit = {},
+    onOpenAdblockDns: () -> Unit = {},
     showTitle: Boolean = true,
 ) {
     var engineMenu by remember { mutableStateOf(false) }
@@ -76,6 +79,12 @@ fun SettingsScreen(
         SettingsItem("Proxy", onOpenProxy)
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         SettingsItem("Buka Penerjemah", onOpenTranslator)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        SettingsItem("Pengaturan Browser", onOpenBrowserSettings)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        SettingsItem("Bookmark", onOpenBookmarks)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
+        SettingsItem("Adblock & DNS (browser)", onOpenAdblockDns)
     }
 }
 

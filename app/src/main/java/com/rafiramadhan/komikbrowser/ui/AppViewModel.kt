@@ -7,7 +7,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.rafiramadhan.komikbrowser.browser.Bookmark
+import com.rafiramadhan.komikbrowser.browser.BookmarkStore
 import com.rafiramadhan.komikbrowser.browser.BrowserController
+import com.rafiramadhan.komikbrowser.browser.LocalTextHtml
+import com.rafiramadhan.komikbrowser.browser.TxtFileException
+import com.rafiramadhan.komikbrowser.browser.TxtFileReader
 import com.rafiramadhan.komikbrowser.browser.DownloadEntry
 import com.rafiramadhan.komikbrowser.browser.DownloadStore
 import com.rafiramadhan.komikbrowser.browser.HistoryEntry
@@ -41,12 +46,14 @@ class AppViewModel(
     val tabManager = TabManager()
     val historyStore = HistoryStore(store)
     val downloadStore = DownloadStore(store)
+    val bookmarkStore = BookmarkStore(store)
     val proxyStore = ProxyStore(store)
     val proxyTester = ProxyTester()
     val proxies = mutableStateListOf<ProxyConfig>().apply { addAll(proxyStore.all()) }
     val browserController = BrowserController(tabManager, historyStore, downloadStore)
     val history = mutableStateListOf<HistoryEntry>()
     val downloads = mutableStateListOf<DownloadEntry>()
+    val bookmarks = mutableStateListOf<Bookmark>()
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .socketFactory(
             ProtectedSocketFactory { socket ->
@@ -74,6 +81,7 @@ class AppViewModel(
         }
         refreshHistory()
         refreshDownloads()
+        refreshBookmarks()
     }
 
     fun updateSettings(next: BrowserSettings) {
@@ -121,6 +129,45 @@ class AppViewModel(
     fun refreshDownloads() {
         downloads.clear()
         downloads.addAll(downloadStore.all())
+    }
+
+    fun refreshBookmarks() {
+        bookmarks.clear()
+        bookmarks.addAll(bookmarkStore.all())
+    }
+
+    fun toggleBookmark(url: String, title: String) {
+        bookmarkStore.toggle(url, title)
+        refreshBookmarks()
+    }
+
+    fun removeBookmark(url: String) {
+        bookmarkStore.remove(url)
+        refreshBookmarks()
+    }
+
+    fun openLocalTextTab(uriString: String): String? {
+        val ctx = appContext ?: return null
+        return try {
+            val file = TxtFileReader.read(ctx, uriString)
+            openLocalText(file.title, file.text)
+        } catch (e: TxtFileException) {
+            null
+        }
+    }
+
+    fun openLocalText(title: String, text: String): String {
+        val tabId = browserController.openTab()
+        browserController.loadLocalContent(
+            tabId = tabId,
+            title = title,
+            url = LocalTextHtml.localTabUrl(tabId),
+            html = LocalTextHtml.readerHtml(text),
+        )
+        refreshHistory()
+        refreshDownloads()
+        refreshBookmarks()
+        return tabId
     }
 
     fun onAppBackground() {

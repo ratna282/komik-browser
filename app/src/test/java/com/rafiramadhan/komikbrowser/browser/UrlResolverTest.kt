@@ -54,6 +54,17 @@ class UrlResolverTest {
         }
     }
 
+    @Test fun resolvesLocalhostWithHttp() {
+        assertEquals("http://localhost", UrlResolver.resolve("localhost", ddg))
+        assertEquals("http://localhost:8080/panel", UrlResolver.resolve("localhost:8080/panel", ddg))
+        assertEquals("http://127.0.0.1:3000", UrlResolver.resolve("127.0.0.1:3000", ddg))
+    }
+
+    @Test fun queryWithSpacesStaysSearch() {
+        assertEquals("https://duckduckgo.com/?q=one+piece", UrlResolver.resolve("one piece", ddg))
+        assertEquals("https://duckduckgo.com/?q=komik+indo+terbaru", UrlResolver.resolve("komik indo terbaru", ddg))
+    }
+
     @Test fun schemeMustBelongToHttpFamily() {
         assertEquals(
             "https://duckduckgo.com/?q=javascript%3Aalert%281%29",

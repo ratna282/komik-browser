@@ -44,6 +44,8 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.rafiramadhan.komikbrowser.ui.browser.BookmarksScreen
+import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.onboarding.UblockDnsOnboardingScreen
 import com.rafiramadhan.komikbrowser.ui.proxy.ProxyScreen
 import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
@@ -195,6 +197,47 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     onSyncVpn = { handleVpnResolution(viewModel.syncVpn()) },
                     tester = viewModel.proxyTester,
                 )
+                "bookmarks" -> Column(Modifier.fillMaxSize()) {
+                    TopAppBar(
+                        title = { Text("Bookmark") },
+                        navigationIcon = {
+                            IconButton(onClick = { navigateBack() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                            }
+                        },
+                    )
+                    BookmarksScreen(
+                        bookmarks = viewModel.bookmarks,
+                        onOpen = { bookmark ->
+                            viewModel.browserController.openTab(bookmark.url)
+                            routePath = ""
+                            section = AppSection.BROWSER
+                        },
+                        onDelete = { bookmark -> viewModel.removeBookmark(bookmark.url) },
+                    )
+                }
+                "browser-settings" -> Column(Modifier.fillMaxSize()) {
+                    TopAppBar(
+                        title = { Text("Pengaturan Browser") },
+                        navigationIcon = {
+                            IconButton(onClick = { navigateBack() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                            }
+                        },
+                    )
+                    BrowserSettingsScreen(
+                        settings = viewModel.settings,
+                        onDesktopModeChange = { enabled ->
+                            viewModel.updateSettings(viewModel.settings.copy(desktopMode = enabled))
+                        },
+                        onAutoHideChange = { enabled ->
+                            viewModel.updateSettings(viewModel.settings.copy(autoHideToolbar = enabled))
+                        },
+                        onSearchEngineChange = { id ->
+                            viewModel.updateSettings(viewModel.settings.copy(searchEngineId = id))
+                        },
+                    )
+                }
                 "pengaturan" -> Column(Modifier.fillMaxSize()) {
                     TopAppBar(
                         title = { Text("Pengaturan Browser") },
@@ -226,6 +269,12 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             viewModel.refreshDownloads()
                             section = AppSection.DOWNLOADS
                         },
+                        bookmarks = viewModel.bookmarks,
+                        recentHistory = viewModel.history,
+                        onOpenBookmarks = { navigateTo("bookmarks") },
+                        onOpenBrowserSettings = { navigateTo("browser-settings") },
+                        onSettingsChange = { next -> viewModel.updateSettings(next) },
+                        onToggleBookmark = { url, title -> viewModel.toggleBookmark(url, title) },
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(
@@ -293,6 +342,9 @@ private fun SettingsRouteContent(
         onOpenProxy = { onOpenRoute("proxy") },
         onOpenAiSettings = { onOpenRoute("ai-settings") },
         onOpenTranslator = { onOpenRoute("translator") },
+        onOpenBrowserSettings = { onOpenRoute("browser-settings") },
+        onOpenBookmarks = { onOpenRoute("bookmarks") },
+        onOpenAdblockDns = { onOpenRoute("adblock-dns") },
         showTitle = showTitle,
     )
 }

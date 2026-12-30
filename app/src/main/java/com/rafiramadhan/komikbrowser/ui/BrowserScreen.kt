@@ -1,7 +1,10 @@
 package com.rafiramadhan.komikbrowser.ui
 
 import android.app.DownloadManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
@@ -19,6 +22,9 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +59,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -71,9 +78,17 @@ import androidx.compose.ui.viewinterop.AndroidView
 import com.rafiramadhan.komikbrowser.browser.BackAction
 import com.rafiramadhan.komikbrowser.browser.BackActionResolver
 import com.rafiramadhan.komikbrowser.browser.BackInputs
+import com.rafiramadhan.komikbrowser.browser.Bookmark
 import com.rafiramadhan.komikbrowser.browser.BrowserController
+import com.rafiramadhan.komikbrowser.browser.BrowserLinks
 import com.rafiramadhan.komikbrowser.browser.BrowserTab
+import com.rafiramadhan.komikbrowser.browser.FindInPageModel
+import com.rafiramadhan.komikbrowser.browser.FindInPageState
+import com.rafiramadhan.komikbrowser.browser.HistoryEntry
+import com.rafiramadhan.komikbrowser.browser.LocalTextHtml
 import com.rafiramadhan.komikbrowser.browser.PopupPolicy
+import com.rafiramadhan.komikbrowser.browser.TxtFileException
+import com.rafiramadhan.komikbrowser.browser.TxtFileReader
 import com.rafiramadhan.komikbrowser.browser.UrlResolver
 import com.rafiramadhan.komikbrowser.browser.WebViewPolicy
 import com.rafiramadhan.komikbrowser.search.SearchEngines
@@ -82,6 +97,8 @@ import com.rafiramadhan.komikbrowser.translator.PageScripts
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserToolbar
+import com.rafiramadhan.komikbrowser.ui.browser.FindInPageBar
+import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
 import com.rafiramadhan.komikbrowser.ui.browser.TabSwitcherSheet
 import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
 import kotlinx.coroutines.launch
@@ -95,10 +112,16 @@ fun BrowserScreen(
     settings: BrowserSettings,
     pageTranslator: PageTranslationController,
     snackbarHostState: SnackbarHostState? = null,
+    bookmarks: List<Bookmark> = emptyList(),
+    recentHistory: List<HistoryEntry> = emptyList(),
     onOpenTabPribadi: () -> Unit = { controller.openTab(isPrivate = true) },
     onOpenSettings: () -> Unit = {},
     onOpenHistory: () -> Unit = {},
     onOpenDownloads: () -> Unit = {},
+    onOpenBookmarks: () -> Unit = {},
+    onOpenBrowserSettings: () -> Unit = {},
+    onSettingsChange: (BrowserSettings) -> Unit = {},
+    onToggleBookmark: (String, String) -> Unit = { _, _ -> },
 ) {
     val state by controller.tabs.collectAsState()
     val pageState by pageTranslator.state.collectAsState()
@@ -123,8 +146,78 @@ fun BrowserScreen(
     var showPageTranslator by rememberSaveable { mutableStateOf(false) }
     var omniboxFocused by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
+    var findState by remember { mutableStateOf(FindInPageState()) }
+    var toolbarVisible by remember { mutableStateOf(true) }
+    var lastScrollY by remember { mutableIntStateOf(0) }
+
+    val openTxtLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            val tab = activeTab ?: return@rememberLauncherForActivityResult
+            try {
+                val file = TxtFileReader.read(context, uri.toString())
+                controller.loadLocalContent(
+                    tabId = tab.id,
+                    title = file.title,
+                    url = LocalTextHtml.localTabUrl(tab.id),
+                    html = LocalTextHtml.readerHtml(file.text),
+                )
+            } catch (e: TxtFileException) {
+                scope.launch {
+                    snackbarHostState?.showSnackbar(e.message ?: TxtFileReader.READ_FAILED)
+                }
+            }
+        }
+    }
 
     fun activeWebView(): WebView? = activeTab?.id?.let { webViews[it] }
+
+    fun showMessage(message: String) {
+        scope.launch { snackbarHostState?.showSnackbar(message) }
+    }
+
+    fun closeFindBar() {
+        findState = FindInPageState()
+        val view = activeWebView() ?: return
+        view.clearMatches()
+        view.evaluateJavascript(FindInPageModel.clearScript()) { }
+    }
+
+    fun applyDesktopSettings(view: WebView, desktop: Boolean) {
+        view.settings.useWideViewPort = desktop
+        view.settings.loadWithOverviewMode = desktop
+        val current = view.settings.userAgentString.orEmpty()
+        if (desktop) {
+            view.settings.userAgentString = DESKTOP_USER_AGENT
+        } else if (current == DESKTOP_USER_AGENT) {
+            view.settings.userAgentString = null
+        }
+    }
+
+    fun openExternal(url: String): Boolean {
+        val intent = BrowserLinks.buildExternalIntent(url)
+        if (intent == null) {
+            showMessage("Tidak ada aplikasi untuk membuka tautan ini.")
+            return true
+        }
+        return try {
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            showMessage("Tidak ada aplikasi untuk membuka tautan ini.")
+            true
+        }
+    }
+
+    LaunchedEffect(activeTab?.id) {
+        findState = FindInPageState()
+        toolbarVisible = true
+    }
+
+    LaunchedEffect(settings.desktopMode) {
+        webViews.values.forEach { applyDesktopSettings(it, settings.desktopMode) }
+    }
 
     LaunchedEffect(activeTab?.id, activeTab?.url, activeTab?.content) {
         val tab = activeTab
@@ -259,6 +352,7 @@ fun BrowserScreen(
         fullscreen = customView != null,
         overlayOpen = menuOpen,
         omniboxEditing = omniboxFocused,
+        findBarOpen = findState.open,
         tabSwitcherOpen = showTabs,
         translatorPanelOpen = showPageTranslator,
         webViewCanGoBack = activeTab?.canGoBack == true,
@@ -272,11 +366,12 @@ fun BrowserScreen(
                 focusManager.clearFocus()
                 address = if (activeTab?.content != null) activeTab?.title.orEmpty() else activeTab?.url.orEmpty()
             }
+            BackAction.CLOSE_FIND_BAR -> closeFindBar()
             BackAction.CLOSE_TAB_SWITCHER -> showTabs = false
             BackAction.CLOSE_TRANSLATOR -> showPageTranslator = false
             BackAction.WEBVIEW_BACK -> activeWebView()?.goBack()
             BackAction.CLOSE_CHILD_TAB -> activeTab?.let { closeTabWithUndo(it.id) }
-            BackAction.CLOSE_FIND_BAR, BackAction.SYSTEM -> Unit
+            BackAction.SYSTEM -> Unit
         }
     }
 
@@ -312,10 +407,11 @@ fun BrowserScreen(
         view.settings.databaseEnabled = true
         view.settings.setSupportMultipleWindows(true)
         view.settings.javaScriptCanOpenWindowsAutomatically = false
-        view.settings.useWideViewPort = settings.desktopMode
-        view.settings.loadWithOverviewMode = settings.desktopMode
-        if (settings.desktopMode) {
-            view.settings.userAgentString = DESKTOP_USER_AGENT
+        applyDesktopSettings(view, settings.desktopMode)
+        view.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
+            if (isDoneCounting) {
+                findState = FindInPageModel.updateResult(findState, activeMatchOrdinal, numberOfMatches)
+            }
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(v: WebView, newProgress: Int) {
@@ -373,11 +469,17 @@ fun BrowserScreen(
             }
         }
         view.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean =
-                !WebViewPolicy.isAllowedNavigation(url)
+            private fun handle(v: WebView, url: String): Boolean {
+                if (BrowserLinks.isExternalScheme(url)) return openExternal(url)
+                if (WebViewPolicy.isAllowedNavigation(url)) return false
+                showMessage("Tautan tidak didukung.")
+                return true
+            }
+
+            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean = handle(v, url)
 
             override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean =
-                !WebViewPolicy.isAllowedNavigation(request.url.toString())
+                handle(v, request.url.toString())
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 requestedUrls[tabId] = url
@@ -414,6 +516,17 @@ fun BrowserScreen(
         view.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             scrollPositions[tabId] = scrollY
             if (snackbarHostState == null) controller.setScrollY(tabId, scrollY)
+            if (settings.autoHideToolbar && tabId == controller.tabs.value.activeTabId) {
+                val delta = scrollY - lastScrollY
+                if (scrollY <= 8) {
+                    toolbarVisible = true
+                } else if (delta > 24) {
+                    toolbarVisible = false
+                } else if (delta < -24) {
+                    toolbarVisible = true
+                }
+            }
+            lastScrollY = scrollY
         }
         view.setDownloadListener(DownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
             val tab = controller.tabs.value.tabs.firstOrNull { it.id == tabId }
@@ -463,71 +576,175 @@ fun BrowserScreen(
             }
         }
 
-        BrowserToolbar(
-            address = address,
-            onAddressChange = { address = it },
-            onSubmit = { navigateActive(address) },
-            onFocusChanged = { omniboxFocused = it },
-            loading = activeTab?.isLoading == true,
-            progress = progressMap[activeTab?.id] ?: 0,
-            canGoBack = activeTab?.canGoBack == true,
-            canGoForward = activeTab?.canGoForward == true,
-            tabCount = state.tabs.size,
-            bookmarked = false,
-            menuOpen = menuOpen,
-            onMenuOpen = { menuOpen = true },
-            onMenuDismiss = { menuOpen = false },
-            onBackClick = { activeWebView()?.goBack() },
-            onForwardClick = { activeWebView()?.goForward() },
-            onReloadOrStop = {
-                val tab = activeTab ?: return@BrowserToolbar
-                val view = webViews[tab.id]
-                if (tab.isLoading) {
-                    view?.stopLoading()
-                    controller.setLoading(tab.id, false)
-                } else {
-                    val target = tab.url
-                    if (target != null) {
-                        showPageTranslator = false
-                        view?.reload()
+        AnimatedVisibility(visible = toolbarVisible) {
+            BrowserToolbar(
+                address = address,
+                onAddressChange = { address = it },
+                onSubmit = { navigateActive(address) },
+                onFocusChanged = { omniboxFocused = it },
+                loading = activeTab?.isLoading == true,
+                progress = progressMap[activeTab?.id] ?: 0,
+                canGoBack = activeTab?.canGoBack == true,
+                canGoForward = activeTab?.canGoForward == true,
+                tabCount = state.tabs.size,
+                bookmarked = activeTab?.url?.let { url -> bookmarks.any { it.url == url } } == true,
+                menuOpen = menuOpen,
+                onMenuOpen = { menuOpen = true },
+                onMenuDismiss = { menuOpen = false },
+                onBackClick = { activeWebView()?.goBack() },
+                onForwardClick = { activeWebView()?.goForward() },
+                onReloadOrStop = {
+                    val tab = activeTab ?: return@BrowserToolbar
+                    val view = webViews[tab.id]
+                    if (tab.isLoading) {
+                        view?.stopLoading()
+                        controller.setLoading(tab.id, false)
+                    } else {
+                        val target = tab.url
+                        if (target != null) {
+                            showPageTranslator = false
+                            view?.reload()
+                        }
                     }
-                }
-            },
-            onBookmarkClick = {},
-            onTabsClick = { showTabs = true },
-        ) {
-            DropdownMenuItem(
-                text = { Text("Terjemahkan") },
-                onClick = { openPageTranslator() },
-                modifier = Modifier.testTag("menu-translator"),
-            )
-            DropdownMenuItem(
-                text = { Text("Tab pribadi baru") },
-                onClick = { menuOpen = false; onOpenTabPribadi() },
-                modifier = Modifier.testTag("menu-private-tab"),
-            )
-            DropdownMenuItem(
-                text = { Text("Riwayat") },
-                onClick = { menuOpen = false; onOpenHistory() },
-                modifier = Modifier.testTag("menu-history"),
-            )
-            DropdownMenuItem(
-                text = { Text("Unduhan") },
-                onClick = { menuOpen = false; onOpenDownloads() },
-                modifier = Modifier.testTag("menu-downloads"),
-            )
-            DropdownMenuItem(
-                text = { Text("Pengaturan") },
-                onClick = { menuOpen = false; onOpenSettings() },
-                modifier = Modifier.testTag("menu-settings"),
+                },
+                onBookmarkClick = {
+                    val tab = activeTab
+                    if (tab?.url != null) onToggleBookmark(tab.url, tab.title)
+                },
+                onTabsClick = { showTabs = true },
+            ) {
+                DropdownMenuItem(
+                    text = { Text("Terjemahkan") },
+                    onClick = { openPageTranslator() },
+                    modifier = Modifier.testTag("menu-translator"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Pengaturan") },
+                    onClick = { menuOpen = false; onOpenSettings() },
+                    modifier = Modifier.testTag("menu-settings"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Cari di halaman") },
+                    onClick = {
+                        menuOpen = false
+                        findState = FindInPageState(open = true)
+                    },
+                    modifier = Modifier.testTag("menu-find-in-page"),
+                )
+                DropdownMenuItem(
+                    text = { Text(if (settings.desktopMode) "Matikan situs desktop" else "Situs desktop") },
+                    onClick = {
+                        menuOpen = false
+                        onSettingsChange(settings.copy(desktopMode = !settings.desktopMode))
+                        activeWebView()?.reload()
+                    },
+                    modifier = Modifier.testTag("menu-desktop-mode"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Bagikan") },
+                    onClick = {
+                        menuOpen = false
+                        val tab = activeTab
+                        val url = tab?.url ?: return@DropdownMenuItem
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(
+                                    BrowserLinks.shareIntent(url, tab.title),
+                                    "Bagikan tautan",
+                                ),
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("menu-share"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Salin tautan") },
+                    onClick = {
+                        menuOpen = false
+                        val url = activeTab?.url ?: return@DropdownMenuItem
+                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Tautan", url)) }
+                        showMessage("Tautan disalin.")
+                    },
+                    modifier = Modifier.testTag("menu-copy-link"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Bookmark") },
+                    onClick = { menuOpen = false; onOpenBookmarks() },
+                    modifier = Modifier.testTag("menu-bookmarks"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Tab pribadi baru") },
+                    onClick = { menuOpen = false; onOpenTabPribadi() },
+                    modifier = Modifier.testTag("menu-private-tab"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Riwayat") },
+                    onClick = { menuOpen = false; onOpenHistory() },
+                    modifier = Modifier.testTag("menu-history"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Unduhan") },
+                    onClick = { menuOpen = false; onOpenDownloads() },
+                    modifier = Modifier.testTag("menu-downloads"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Pengaturan Browser") },
+                    onClick = { menuOpen = false; onOpenBrowserSettings() },
+                    modifier = Modifier.testTag("menu-browser-settings"),
+                )
+
+            }
+        }
+
+        if (findState.open) {
+            FindInPageBar(
+                state = findState,
+                onQueryChange = { query ->
+                    findState = FindInPageModel.searchQuery(findState, query)
+                    val view = activeWebView() ?: return@FindInPageBar
+                    if (query.isBlank()) {
+                        view.clearMatches()
+                        findState = findState.copy(searched = true, total = 0, current = 0)
+                    } else {
+                        view.findAllAsync(query)
+                    }
+                },
+                onPrevious = {
+                    findState = findState.copy(
+                        current = FindInPageModel.nextIndex(findState.current, findState.total, forward = false),
+                    )
+                    activeWebView()?.findNext(false)
+                },
+                onNext = {
+                    findState = findState.copy(
+                        current = FindInPageModel.nextIndex(findState.current, findState.total, forward = true),
+                    )
+                    activeWebView()?.findNext(true)
+                },
+                onClose = { closeFindBar() },
             )
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val tab = activeTab
             when {
-                tab == null -> HomeScreen(engine, onSearch = { navigateActive(it) })
-                tab.url == null && tab.content == null -> HomeScreen(engine, onSearch = { navigateActive(it) })
+                tab == null -> NewTabContent(
+                    engine = engine,
+                    bookmarks = bookmarks,
+                    recentHistory = recentHistory,
+                    onSearch = { navigateActive(it) },
+                    onOpenUrl = { navigateActive(it) },
+                    onOpenTxtFile = { openTxtLauncher.launch(arrayOf("text/plain")) },
+                )
+                tab.url == null && tab.content == null -> NewTabContent(
+                    engine = engine,
+                    bookmarks = bookmarks,
+                    recentHistory = recentHistory,
+                    onSearch = { navigateActive(it) },
+                    onOpenUrl = { navigateActive(it) },
+                    onOpenTxtFile = { openTxtLauncher.launch(arrayOf("text/plain")) },
+                )
                 else -> key(tab.id) {
                     AndroidView(
                         factory = {

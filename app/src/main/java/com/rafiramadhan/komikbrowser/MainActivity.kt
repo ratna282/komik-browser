@@ -1,6 +1,7 @@
 package com.rafiramadhan.komikbrowser
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -15,7 +16,7 @@ import com.rafiramadhan.komikbrowser.ui.KomikBrowserApp
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 
 class MainActivity : ComponentActivity() {
-    private val appViewModel: AppViewModel by viewModels {
+    internal val appViewModel: AppViewModel by viewModels {
         object : ViewModelProvider.Factory {
             @Suppress("UNCHECKED_CAST")
             override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -32,6 +33,33 @@ class MainActivity : ComponentActivity() {
         setContent {
             KomikBrowserTheme {
                 KomikBrowserApp(viewModel = appViewModel)
+            }
+        }
+        if (savedInstanceState == null) handleIntent(intent)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIntent(intent)
+    }
+
+    private fun handleIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        when {
+            action == Intent.ACTION_VIEW -> intent.data?.let { uri ->
+                if (intent.type?.startsWith("text/plain") == true || uri.scheme in setOf("file", "content")) {
+                    appViewModel.openLocalTextTab(uri.toString())
+                }
+            }
+            action == Intent.ACTION_SEND && intent.type?.startsWith("text/plain") == true -> {
+                @Suppress("DEPRECATION")
+                val stream = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
+                val text = intent.getStringExtra(Intent.EXTRA_TEXT)
+                when {
+                    stream != null -> appViewModel.openLocalTextTab(stream.toString())
+                    !text.isNullOrBlank() -> appViewModel.openLocalText("Teks dibagikan", text)
+                }
             }
         }
     }
