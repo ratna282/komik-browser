@@ -437,6 +437,33 @@ class PageTranslationControllerTest {
         settingsStore.save(BrowserSettings())
     }
 
+    @Test fun autoTranslateStaysOnAcrossCyclesAndNewControllerInstances() = runTest {
+        settingsStore.save(BrowserSettings())
+        val controller = newController()
+        assertFalse(controller.state.value.autoTranslate)
+
+        controller.setAutoTranslate(true)
+        controller.openPanel()
+        assertTrue(controller.state.value.autoTranslate)
+        controller.restore()
+        assertTrue(controller.state.value.autoTranslate)
+        controller.setMode(PageTranslationMode.IMAGE)
+        assertTrue(controller.state.value.autoTranslate)
+        controller.onTextBlocks(listOf("Halo"))
+        assertTrue(controller.state.value.autoTranslate)
+        controller.onImages(listOf(PageImage("https://s.test/a.png", 800, 1200)))
+        assertTrue(controller.state.value.autoTranslate)
+
+        // A fresh controller (app restart) starts from the persisted value.
+        val restarted = PageTranslationController(this, settingsStore, gateway, loader)
+        assertTrue(restarted.state.value.autoTranslate)
+
+        restarted.setAutoTranslate(false)
+        assertFalse(restarted.state.value.autoTranslate)
+        assertFalse(settingsStore.load().autoTranslatePages)
+        settingsStore.save(BrowserSettings())
+    }
+
     @Test fun plainTextReaderThemeAndZoomState() = runTest {
         val controller = newController()
         assertFalse(controller.state.value.isPlainText)

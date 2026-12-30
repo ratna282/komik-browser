@@ -23,7 +23,9 @@ class PageTranslationController(
     private val detector: ImageTextDetector = VisionImageTextDetector(gateway),
     private val imageTimeoutMs: Long = IMAGE_TIMEOUT_MS,
 ) {
-    private val _state = MutableStateFlow(PageTranslationState())
+    private val _state = MutableStateFlow(
+        PageTranslationState(autoTranslate = settingsStore.load().autoTranslatePages),
+    )
     val state: StateFlow<PageTranslationState> = _state.asStateFlow()
 
     private var textVersion = 0
