@@ -98,6 +98,33 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
             ResponseParser.parsePageTranslations(extractContent(body), blocks.size)
         }
 
+    override suspend fun detectImageText(
+        settings: AiSettings,
+        bytes: ByteArray,
+        mimeType: String,
+        width: Int,
+        height: Int,
+    ): ImageTextResult = withContext(Dispatchers.IO) {
+        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        val userContent = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", PromptBuilder.imageTextPrompt(width, height)))
+            .put(
+                JSONObject()
+                    .put("type", "image_url")
+                    .put("image_url", JSONObject().put("url", "data:$mimeType;base64,$base64")),
+            )
+        val messages = JSONArray()
+            .put(
+                JSONObject()
+                    .put("role", "system")
+                    .put("content", PromptBuilder.imageTextSystemPrompt(settings.targetLanguage, settings.styleInstruction)),
+            )
+            .put(JSONObject().put("role", "user").put("content", userContent))
+        val payload = JSONObject().put("model", settings.model).put("messages", messages)
+        val body = execute(jsonRequest(AiUrl.chatCompletionsUrl(settings.baseUrl), settings.apiKey, payload))
+        ResponseParser.parseImageText(extractContent(body), width, height)
+    }
+
     private fun requestBuilder(url: String, apiKey: String): Request.Builder {
         val builder = Request.Builder().url(url)
         if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")

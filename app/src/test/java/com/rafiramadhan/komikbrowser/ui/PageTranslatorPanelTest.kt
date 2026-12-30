@@ -13,6 +13,8 @@ import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
 import com.rafiramadhan.komikbrowser.translator.AiException
 import com.rafiramadhan.komikbrowser.translator.AiGateway
 import com.rafiramadhan.komikbrowser.translator.BlockRect
+import com.rafiramadhan.komikbrowser.translator.ImageItemStatus
+import com.rafiramadhan.komikbrowser.translator.ImageTextResult
 import com.rafiramadhan.komikbrowser.translator.PageImage
 import com.rafiramadhan.komikbrowser.translator.PageImageBytes
 import com.rafiramadhan.komikbrowser.translator.PageImageLoader
@@ -72,6 +74,21 @@ class PageTranslatorPanelTest {
             gate?.await()
             pageError?.let { throw it }
             return pageResult
+        }
+
+        var imageGate: CompletableDeferred<Unit>? = null
+        var detectCalls = 0
+
+        override suspend fun detectImageText(
+            settings: AiSettings,
+            bytes: ByteArray,
+            mimeType: String,
+            width: Int,
+            height: Int,
+        ): ImageTextResult {
+            detectCalls++
+            imageGate?.await()
+            return ImageTextResult(hasText = imageResult.isNotEmpty(), blocks = imageResult)
         }
     }
 
@@ -283,6 +300,61 @@ class PageTranslatorPanelTest {
         compose.onNodeWithTag("page-translator-image-translate-visible").assertExists()
         compose.onNodeWithTag("page-translator-image-translate-all").assertExists()
         compose.onNodeWithTag("page-translator-image-0").assertExists()
+    }
+
+    @Test fun imageBatchShowsCancelAndProgressAndDoneStatus() {
+        val controller = newController()
+        controller.setMode(PageTranslationMode.ALL)
+        controller.onImages(
+            listOf(
+                PageImage("https://s.test/a.png", 800, 1200),
+                PageImage("https://s.test/hidden.png", 800, 1200, visible = false),
+            ),
+        )
+        val gate = CompletableDeferred<Unit>()
+        gateway.imageGate = gate
+        gateway.imageResult = listOf(TranslationBlock(BlockRect(10f, 20f, 30f, 40f), "Halo", "Hello"))
+        compose.setContent {
+            KomikBrowserTheme {
+                PageTranslatorPanel(
+                    controller = controller,
+                    onClose = {},
+                    onTranslateText = { controller.translateText() },
+                    onRestore = {
+                        controller.restore()
+                    },
+                    onSelectImage = { controller.selectImage(it) },
+                    onModeChange = { controller.setMode(it) },
+                    onTranslateImageVisible = { controller.translateVisibleImages() },
+                    onTranslateAllImages = { controller.translateAllImages() },
+                    onCancelImageBatch = { controller.cancelImageBatch() },
+                    onToggleVisibleOnly = { controller.setVisibleOnly(it) },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Hanya Terlihat: Ya").assertExists()
+        compose.onNodeWithTag("page-translator-image-1").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-image-translate-all").performClick()
+        compose.waitForIdle()
+
+        assertTrue(controller.state.value.imageBatchRunning)
+        assertEquals(ImageItemStatus.TRANSLATING, controller.state.value.imageItems[0].status)
+        compose.onNodeWithTag("page-translator-image-cancel").assertExists()
+        compose.onNodeWithTag("page-translator-image-progress").assertExists()
+        compose.onNodeWithText("Progres gambar: 0/2").assertExists()
+
+        compose.onNodeWithTag("page-translator-image-cancel").performClick()
+        compose.waitForIdle()
+        assertTrue(!controller.state.value.imageBatchRunning)
+        assertEquals(ImageItemStatus.PENDING, controller.state.value.imageItems[0].status)
+        compose.onNodeWithTag("page-translator-image-cancel").assertDoesNotExist()
+
+        // Hidden image becomes visible in the list once the visible-only filter is off.
+        compose.onNodeWithTag("page-translator-image-visible-toggle").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-image-1").assertExists()
     }
 
     private companion object {

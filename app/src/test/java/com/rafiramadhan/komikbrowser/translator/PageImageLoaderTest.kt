@@ -128,4 +128,51 @@ class PageImageLoaderTest {
         }.exceptionOrNull()
         assertEquals("Gambar diblokir oleh pengaturan adblock.", error?.message)
         assertEquals(0, server.requestCount)
-    }}
+    }
+
+    @Test fun retriesWithoutRefererOn403AndReturnsImage() {
+        server.enqueue(MockResponse().setResponseCode(403).setBody("forbidden"))
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/jpeg")
+                .setBody(Buffer().write(byteArrayOf(7, 8, 9))),
+        )
+
+        val result = runBlocking {
+            loader.load(server.url("/img/a.jpg").toString(), "https://komik.test/ch", "UA", "s=1")
+        }
+
+        assertArrayEquals(byteArrayOf(7, 8, 9), result.bytes)
+        val first = server.takeRequest()
+        assertEquals("https://komik.test/ch", first.getHeader("Referer"))
+        assertEquals("UA", first.getHeader("User-Agent"))
+        val second = server.takeRequest()
+        assertEquals(null, second.getHeader("Referer"))
+        assertEquals("UA", second.getHeader("User-Agent"))
+        assertEquals("s=1", second.getHeader("Cookie"))
+    }
+
+    @Test fun retriesWithoutRefererOn401And404() {
+        listOf(401, 404).forEach { code ->
+            server.enqueue(MockResponse().setResponseCode(code))
+            server.enqueue(MockResponse().setResponseCode(200).setBody(Buffer().write(byteArrayOf(1))))
+            val result = runBlocking {
+                loader.load(server.url("/img/b.jpg").toString(), "https://komik.test/ref", null, null)
+            }
+            assertArrayEquals(byteArrayOf(1), result.bytes)
+            server.takeRequest()
+            assertEquals(null, server.takeRequest().getHeader("Referer"))
+        }
+    }
+
+    @Test fun retryFailureStillMapsToErrorMessage() {
+        server.enqueue(MockResponse().setResponseCode(403))
+        server.enqueue(MockResponse().setResponseCode(403))
+        val error = runCatching {
+            runBlocking { loader.load(server.url("/img/c.jpg").toString(), "https://komik.test", null, null) }
+        }.exceptionOrNull()
+        assertEquals("Gagal mengunduh gambar halaman.", error?.message)
+        assertEquals(2, server.requestCount)
+    }
+}

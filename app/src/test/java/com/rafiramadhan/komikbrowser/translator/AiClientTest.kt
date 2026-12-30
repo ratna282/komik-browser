@@ -126,6 +126,64 @@ class AiClientTest {
         )
     }
 
+    @Test fun detectImageTextSendsPromptAndParsesHasTextResult() {
+        val bytes = byteArrayOf(5, 6, 7)
+        val content = JSONObject()
+            .put("hasText", true)
+            .put(
+                "blocks",
+                JSONArray().put(
+                    JSONObject()
+                        .put("x1", 100)
+                        .put("y1", 200)
+                        .put("x2", 300)
+                        .put("y2", 400)
+                        .put("original", "Halo")
+                        .put("translated", "Hello"),
+                ),
+            )
+            .toString()
+        val response = JSONObject()
+            .put(
+                "choices",
+                JSONArray().put(
+                    JSONObject().put("message", JSONObject().put("content", content)),
+                ),
+            )
+            .toString()
+        server.enqueue(MockResponse().setResponseCode(200).setBody(response))
+
+        val result = runBlocking { client.detectImageText(settings, bytes, "image/jpeg", 500, 1000) }
+
+        assertTrue(result.hasText)
+        assertEquals(1, result.blocks.size)
+        assertEquals(BlockRect(50f, 200f, 150f, 400f), result.blocks.single().rect)
+        assertEquals("Hello", result.blocks.single().translated)
+
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        assertTrue(body.getJSONArray("messages").getJSONObject(0).getString("content").contains("komik"))
+        val userContent = body.getJSONArray("messages").getJSONObject(1).getJSONArray("content")
+        assertTrue(userContent.getJSONObject(0).getString("text").contains("lebar=500"))
+        val expectedUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+        assertEquals(
+            expectedUrl,
+            userContent.getJSONObject(1).getJSONObject("image_url").getString("url"),
+        )
+    }
+
+    @Test fun detectImageTextNoTextIsNotAnError() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"choices\":[{\"message\":{\"content\":\"{\\\"hasText\\\":false,\\\"blocks\\\":[]}\"}}]}"),
+        )
+
+        val result = runBlocking { client.detectImageText(settings, byteArrayOf(1), "image/png", 100, 100) }
+
+        assertTrue(result.hasText.not())
+        assertTrue(result.blocks.isEmpty())
+    }
+
     @Test fun testConnectionPostsMinimalChatRequest() {
         server.enqueue(
             MockResponse()

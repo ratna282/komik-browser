@@ -1,6 +1,7 @@
 package com.rafiramadhan.komikbrowser.translator
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -116,5 +117,60 @@ class PageScriptsTest {
         assertTrue(clamped.contains("var zoom = 300"))
         assertTrue(clamped.contains("#f4ecd8"))
         assertTrue(PageScripts.plainTextThemeScript("aneh", 10).contains("var zoom = 50"))
+    }
+
+    @Test fun collectImagesScriptSupportsLazySrcsetCanvasLimitAndVisible() {
+        val script = PageScripts.collectImagesScript()
+        listOf(
+            "data-src",
+            "data-original",
+            "data-lazy-src",
+            "srcset",
+            "data-srcset",
+            "toDataURL",
+            "data-kb-img",
+            "visible",
+            ">= 150",
+            "getBoundingClientRect",
+        ).forEach { token ->
+            assertTrue("missing $token", script.contains(token))
+        }
+    }
+
+    @Test fun parseImagesReadsVisibleAndDefaultsTrue() {
+        val raw = "[{\"src\":\"https://a.test/1.jpg\",\"width\":300,\"height\":400,\"visible\":false}," +
+            "{\"src\":\"https://a.test/2.jpg\",\"width\":300,\"height\":400}]"
+        val images = PageScripts.parseImages(raw)
+        assertEquals(2, images.size)
+        assertFalse(images[0].visible)
+        assertTrue(images[1].visible)
+    }
+
+    @Test fun applyImageOverlayScriptBuildsFixedRootWithScrollAndResizeObserver() {
+        val script = PageScripts.applyImageOverlayScript(
+            listOf(
+                PageImageOverlay(
+                    "https://a.test/1.jpg",
+                    listOf(TranslationBlock(BlockRect(100f, 200f, 500f, 300f), "Halo", "Hello")),
+                ),
+            ),
+        )
+        assertTrue(script.contains("kb-tr-overlay-root"))
+        assertTrue(script.contains("pointerEvents"))
+        assertTrue(script.contains("getBoundingClientRect"))
+        assertTrue(script.contains("scroll"))
+        assertTrue(script.contains("ResizeObserver"))
+        assertTrue(script.contains("a.test"))
+        assertTrue(script.contains("\"src\""))
+        assertTrue(script.contains("Hello"))
+        assertTrue(script.contains("position = 'fixed'"))
+        assertTrue(script.contains("data-kb-img") || script.contains("document.images"))
+    }
+
+    @Test fun removeImageOverlayScriptRemovesRootAndCleanup() {
+        val script = PageScripts.removeImageOverlayScript()
+        assertTrue(script.contains("kb-tr-overlay-root"))
+        assertTrue(script.contains("__kbTrOverlayCleanup"))
+        assertTrue(script.contains("removeChild"))
     }
 }

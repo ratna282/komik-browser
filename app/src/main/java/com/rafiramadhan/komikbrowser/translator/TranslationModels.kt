@@ -24,7 +24,26 @@ interface AiGateway {
     ): List<TranslationBlock>
     suspend fun testConnection(settings: AiSettings)
     suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?>
+
+    suspend fun detectImageText(
+        settings: AiSettings,
+        bytes: ByteArray,
+        mimeType: String,
+        width: Int,
+        height: Int,
+    ): ImageTextResult {
+        val blocks = translateImage(settings, bytes, mimeType, width, height)
+        return ImageTextResult(hasText = blocks.isNotEmpty(), blocks = blocks)
+    }
 }
+
+data class ImageTextResult(val hasText: Boolean, val blocks: List<TranslationBlock>)
+
+data class PageImageOverlay(
+    val src: String,
+    val blocks: List<TranslationBlock>,
+    val index: Int = -1,
+)
 
 data class PageImage(val src: String, val width: Int, val height: Int, val visible: Boolean = true)
 

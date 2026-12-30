@@ -1,5 +1,7 @@
 package com.rafiramadhan.komikbrowser.translator
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -9,6 +11,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
 
 class PageTranslationController(
     private val scope: CoroutineScope,
@@ -16,6 +20,8 @@ class PageTranslationController(
     private val gateway: AiGateway,
     private val imageLoader: PageImageLoader,
     private val cache: TranslationCache? = null,
+    private val detector: ImageTextDetector = VisionImageTextDetector(gateway),
+    private val imageTimeoutMs: Long = IMAGE_TIMEOUT_MS,
 ) {
     private val _state = MutableStateFlow(PageTranslationState())
     val state: StateFlow<PageTranslationState> = _state.asStateFlow()
@@ -36,7 +42,21 @@ class PageTranslationController(
 
     fun setMode(mode: PageTranslationMode) {
         invalidatePending()
-        _state.update { it.copy(mode = mode, isLoading = false, error = null) }
+        _state.update { state ->
+            state.copy(
+                mode = mode,
+                isLoading = false,
+                error = null,
+                imageBatchRunning = false,
+                imageItems = state.imageItems.map { item ->
+                    if (item.status == ImageItemStatus.TRANSLATING) {
+                        item.copy(status = ImageItemStatus.PENDING)
+                    } else {
+                        item
+                    }
+                },
+            )
+        }
     }
 
     fun onTextBlocks(blocks: List<String>, plainText: Boolean = false) {
@@ -178,14 +198,21 @@ class PageTranslationController(
 
     fun restore() {
         invalidatePending()
-        _state.update {
-            it.copy(
+        _state.update { state ->
+            state.copy(
                 applied = false,
                 translations = null,
                 isLoading = false,
                 error = null,
                 progressChunk = 0,
                 progressTotal = 0,
+                imageBatchRunning = false,
+                imageProgressTotal = 0,
+                imageProgressDone = 0,
+                imageProgressFailed = 0,
+                imageItems = state.imageItems.map { item ->
+                    item.copy(status = ImageItemStatus.PENDING, blocks = emptyList(), error = null)
+                },
             )
         }
     }
@@ -195,13 +222,218 @@ class PageTranslationController(
         _state.update {
             it.copy(
                 images = images,
+                imageItems = images.mapIndexed { index, image -> PageImageItem(index, image) },
                 selectedImage = null,
                 selectedImageBytes = null,
                 imageResult = null,
                 error = null,
                 isLoading = false,
+                imageBatchRunning = false,
+                imageProgressTotal = 0,
+                imageProgressDone = 0,
+                imageProgressFailed = 0,
             )
         }
+    }
+
+    fun setVisibleOnly(visibleOnly: Boolean) {
+        _state.update { it.copy(visibleOnly = visibleOnly) }
+    }
+
+    fun translateVisibleImages(
+        referer: String? = null,
+        userAgent: String? = null,
+        cookie: String? = null,
+    ) = startImageBatch(onlyVisible = true, referer = referer, userAgent = userAgent, cookie = cookie)
+
+    fun translateAllImages(
+        referer: String? = null,
+        userAgent: String? = null,
+        cookie: String? = null,
+    ) = startImageBatch(onlyVisible = false, referer = referer, userAgent = userAgent, cookie = cookie)
+
+    fun cancelImageBatch() {
+        invalidatePending()
+        _state.update { state ->
+            state.copy(
+                imageBatchRunning = false,
+                imageItems = state.imageItems.map { item ->
+                    if (item.status == ImageItemStatus.TRANSLATING) {
+                        item.copy(status = ImageItemStatus.PENDING)
+                    } else {
+                        item
+                    }
+                },
+            )
+        }
+    }
+
+    private fun startImageBatch(
+        onlyVisible: Boolean,
+        referer: String?,
+        userAgent: String?,
+        cookie: String?,
+    ) {
+        invalidatePending()
+        val current = _state.value
+        val targets = current.images.indices.filter { !onlyVisible || current.images[it].visible }
+        if (targets.isEmpty()) {
+            _state.update {
+                it.copy(
+                    error = "Tidak ada gambar untuk diterjemahkan.",
+                    imageBatchRunning = false,
+                    imageProgressTotal = 0,
+                    imageProgressDone = 0,
+                    imageProgressFailed = 0,
+                )
+            }
+            return
+        }
+        val targetSet = targets.toSet()
+        val items = current.images.mapIndexed { index, image ->
+            if (index in targetSet) {
+                PageImageItem(index, image, ImageItemStatus.PENDING)
+            } else {
+                current.imageItems.firstOrNull { it.index == index } ?: PageImageItem(index, image)
+            }
+        }
+        val version = requestVersion
+        _state.update {
+            it.copy(
+                imageItems = items,
+                imageBatchRunning = true,
+                imageProgressTotal = targets.size,
+                imageProgressDone = 0,
+                imageProgressFailed = 0,
+                error = null,
+            )
+        }
+        activeJob = scope.launch {
+            var done = 0
+            var failed = 0
+            try {
+                for (index in targets) {
+                    if (version != requestVersion) return@launch
+                    val image = current.images.getOrNull(index) ?: continue
+                    updateImageItem(version, index) {
+                        it.copy(status = ImageItemStatus.TRANSLATING, blocks = emptyList(), error = null)
+                    }
+                    val outcome = withTimeoutOrNull(imageTimeoutMs) {
+                        processImage(version, index, image, referer, userAgent, cookie)
+                    }
+                    if (version != requestVersion) return@launch
+                    done++
+                    if (outcome == null) {
+                        failed++
+                        updateImageItem(version, index) {
+                            it.copy(status = ImageItemStatus.ERROR, error = IMAGE_TIMEOUT_MESSAGE)
+                        }
+                    } else {
+                        if (outcome.status == ImageItemStatus.ERROR) failed++
+                        updateImageItem(version, index) {
+                            it.copy(status = outcome.status, blocks = outcome.blocks, error = outcome.error)
+                        }
+                    }
+                    val doneSnapshot = done
+                    val failedSnapshot = failed
+                    _state.update {
+                        if (version != requestVersion) {
+                            it
+                        } else {
+                            it.copy(
+                                imageProgressDone = doneSnapshot,
+                                imageProgressFailed = failedSnapshot,
+                            )
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } finally {
+                if (version == requestVersion) {
+                    activeJob = null
+                    _state.update { it.copy(imageBatchRunning = false) }
+                }
+            }
+        }
+    }
+
+    private fun updateImageItem(version: Int, index: Int, transform: (PageImageItem) -> PageImageItem) {
+        if (version != requestVersion) return
+        _state.update { state ->
+            state.copy(imageItems = state.imageItems.map { if (it.index == index) transform(it) else it })
+        }
+    }
+
+    private suspend fun processImage(
+        version: Int,
+        index: Int,
+        image: PageImage,
+        referer: String?,
+        userAgent: String?,
+        cookie: String?,
+    ): PageImageItem {
+        return try {
+            val ai = settingsStore.load().ai
+            val loaded = imageLoader.load(image.src, referer, userAgent, cookie)
+            val fullKey = cache?.imageKey(loaded.bytes)
+            val cachedFull = if (cache != null && fullKey != null) cache.getImage(fullKey) else null
+            if (cachedFull != null) {
+                return if (cachedFull.isEmpty()) {
+                    PageImageItem(index, image, ImageItemStatus.NO_TEXT)
+                } else {
+                    PageImageItem(index, image, ImageItemStatus.DONE, cachedFull)
+                }
+            }
+            val bitmap = BitmapFactory.decodeByteArray(loaded.bytes, 0, loaded.bytes.size)
+                ?: throw AiException(IMAGE_DECODE_ERROR)
+            val slices = ImageSlicer.plan(bitmap.width, bitmap.height)
+            if (slices.isEmpty()) {
+                if (cache != null && fullKey != null) cache.putImage(fullKey, emptyList())
+                return PageImageItem(index, image, ImageItemStatus.NO_TEXT)
+            }
+            val merged = mutableListOf<TranslationBlock>()
+            slices.forEach { slice ->
+                if (version != requestVersion) return PageImageItem(index, image)
+                val cropped = ImageSlicer.crop(bitmap, slice)
+                val sliceBytes = compressJpeg(cropped)
+                val sliceKey = cache?.imageKey(sliceBytes)
+                val cachedSlice = if (cache != null && sliceKey != null) cache.getImage(sliceKey) else null
+                val blocks = if (cachedSlice != null) {
+                    cachedSlice
+                } else {
+                    val result = detector.detect(ai, sliceBytes, "image/jpeg", cropped.width, cropped.height)
+                    val detected = if (result.hasText) result.blocks else emptyList()
+                    if (cache != null && sliceKey != null) cache.putImage(sliceKey, detected)
+                    detected
+                }
+                if (blocks.isNotEmpty()) {
+                    ImageSlicer.mergeInto(merged, blocks, slice, bitmap.width, bitmap.height)
+                }
+            }
+            val finalBlocks = merged.toList()
+            if (cache != null && fullKey != null) cache.putImage(fullKey, finalBlocks)
+            if (finalBlocks.isEmpty()) {
+                PageImageItem(index, image, ImageItemStatus.NO_TEXT)
+            } else {
+                PageImageItem(index, image, ImageItemStatus.DONE, finalBlocks)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            PageImageItem(
+                index = index,
+                image = image,
+                status = ImageItemStatus.ERROR,
+                error = e.message ?: "Gagal menerjemahkan gambar.",
+            )
+        }
+    }
+
+    private fun compressJpeg(bitmap: Bitmap): ByteArray {
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        return out.toByteArray()
     }
 
     fun selectImage(
@@ -248,9 +480,12 @@ class PageTranslationController(
         }
     }
 
-    private companion object {
+    companion object {
         const val GENERIC_ERROR = "Terjadi kesalahan."
         const val MIN_ZOOM = 80
         const val MAX_ZOOM = 200
+        const val IMAGE_TIMEOUT_MS = 8000L
+        const val IMAGE_TIMEOUT_MESSAGE = "Gambar dilewati: waktu habis."
+        const val IMAGE_DECODE_ERROR = "Gambar tidak dapat dibaca."
     }
 }

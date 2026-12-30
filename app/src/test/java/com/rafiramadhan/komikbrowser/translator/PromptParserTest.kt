@@ -148,4 +148,46 @@ class PromptParserTest {
             assertEquals("Respons model bukan JSON yang valid.", error!!.message)
         }
     }
+
+    @Test fun imageTextPromptAndSystemContainSchemaDimensionsAndStyle() {
+        val prompt = PromptBuilder.imageTextPrompt(800, 1200)
+        assertTrue(prompt.contains("hasText"))
+        assertTrue(prompt.contains("blocks"))
+        assertTrue(prompt.contains("lebar=800"))
+        assertTrue(prompt.contains("tinggi=1200"))
+        assertTrue(prompt.contains("0-1000"))
+        assertTrue(prompt.contains("hasText\":false"))
+
+        val system = PromptBuilder.imageTextSystemPrompt("Indonesia", "santai")
+        assertTrue(system.contains("Indonesia"))
+        assertTrue(system.contains("santai"))
+        assertTrue(system.contains("JSON"))
+        assertFalse(PromptBuilder.imageTextSystemPrompt("Indonesia", " ").contains("Gaya tambahan"))
+    }
+
+    @Test fun parseImageTextHandlesNoTextAndBlocks() {
+        val none = ResponseParser.parseImageText("{\"hasText\":false,\"blocks\":[]}", 1000, 2000)
+        assertFalse(none.hasText)
+        assertTrue(none.blocks.isEmpty())
+
+        val content = """
+            {"hasText":true,"blocks":[
+              {"x1":100,"y1":200,"x2":500,"y2":300,"original":"Halo","translated":"Hello"},
+              {"x1":10,"y1":10,"x2":20,"y2":20,"original":"Tanpa terjemahan"}
+            ]}
+        """.trimIndent()
+        val result = ResponseParser.parseImageText(content, 1000, 2000)
+        assertTrue(result.hasText)
+        assertEquals(2, result.blocks.size)
+        assertEquals(BlockRect(100f, 400f, 500f, 600f), result.blocks[0].rect)
+        assertEquals("Hello", result.blocks[0].translated)
+        assertEquals("Tanpa terjemahan", result.blocks[1].translated)
+    }
+
+    @Test fun parseImageTextThrowsOnInvalidJson() {
+        listOf("bukan json", "{\"foo\":1}", "{\"hasText\":true,\"blocks\":\"x\"}").forEach { raw ->
+            val error = runCatching { ResponseParser.parseImageText(raw, 100, 100) }.exceptionOrNull()
+            assertTrue("input=$raw error=$error", error is AiException)
+        }
+    }
 }

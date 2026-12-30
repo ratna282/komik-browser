@@ -4,6 +4,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.IOException
 
 open class PageImageLoader(
@@ -22,19 +23,26 @@ open class PageImageLoader(
         if (hostBlocker(hostOf(url))) {
             throw AiException(BLOCKED_MESSAGE)
         }
-        val request = try {
-            Request.Builder().url(url).get().apply {
-                if (!referer.isNullOrBlank()) header("Referer", referer)
-                if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
-                if (!cookie.isNullOrBlank()) header("Cookie", cookie)
-            }.build()
-        } catch (e: IllegalArgumentException) {
-            throw AiException(ERROR_MESSAGE)
+        fun buildRequest(withReferer: String?): Request {
+            return try {
+                Request.Builder().url(url).get().apply {
+                    if (!withReferer.isNullOrBlank()) header("Referer", withReferer)
+                    if (!userAgent.isNullOrBlank()) header("User-Agent", userAgent)
+                    if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+                }.build()
+            } catch (e: IllegalArgumentException) {
+                throw AiException(ERROR_MESSAGE)
+            }
         }
         try {
-            httpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) throw AiException(ERROR_MESSAGE)
-                val body = response.body ?: throw AiException(ERROR_MESSAGE)
+            var response: Response = httpClient.newCall(buildRequest(referer)).execute()
+            if (!response.isSuccessful && !referer.isNullOrBlank() && response.code in HOTLINK_RETRY_CODES) {
+                response.close()
+                response = httpClient.newCall(buildRequest(null)).execute()
+            }
+            response.use { resp ->
+                if (!resp.isSuccessful) throw AiException(ERROR_MESSAGE)
+                val body = resp.body ?: throw AiException(ERROR_MESSAGE)
                 if (body.contentLength() > MAX_BYTES) throw AiException(ERROR_MESSAGE)
                 val source = body.source()
                 val buffer = okio.Buffer()
@@ -47,7 +55,7 @@ open class PageImageLoader(
                 }
                 val bytes = buffer.readByteArray()
                 if (bytes.isEmpty() || bytes.size > MAX_BYTES) throw AiException(ERROR_MESSAGE)
-                val headerMime = response.header("Content-Type")
+                val headerMime = resp.header("Content-Type")
                     ?.substringBefore(';')
                     ?.trim()
                     ?.lowercase()
@@ -75,5 +83,6 @@ open class PageImageLoader(
         const val MAX_BYTES = 15 * 1024 * 1024
         const val ERROR_MESSAGE = "Gagal mengunduh gambar halaman."
         const val BLOCKED_MESSAGE = "Gambar diblokir oleh pengaturan adblock."
+        val HOTLINK_RETRY_CODES = setOf(401, 403, 404)
     }
 }

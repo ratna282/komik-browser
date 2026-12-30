@@ -96,6 +96,8 @@ import com.rafiramadhan.komikbrowser.browser.UrlResolver
 import com.rafiramadhan.komikbrowser.browser.WebViewPolicy
 import com.rafiramadhan.komikbrowser.search.SearchEngines
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
+import com.rafiramadhan.komikbrowser.translator.ImageItemStatus
+import com.rafiramadhan.komikbrowser.translator.PageImageOverlay
 import com.rafiramadhan.komikbrowser.translator.PageScripts
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
@@ -226,6 +228,13 @@ fun BrowserScreen(
 
     LaunchedEffect(settings.desktopMode) {
         webViews.values.forEach { applyDesktopSettings(it, settings.desktopMode) }
+    }
+
+    fun closePageTranslator() {
+        if (!showPageTranslator) return
+        activeWebView()?.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
+        pageTranslator.cancelImageBatch()
+        showPageTranslator = false
     }
 
     LaunchedEffect(activeTab?.id, activeTab?.url, activeTab?.content) {
@@ -394,7 +403,7 @@ fun BrowserScreen(
             }
             BackAction.CLOSE_FIND_BAR -> closeFindBar()
             BackAction.CLOSE_TAB_SWITCHER -> showTabs = false
-            BackAction.CLOSE_TRANSLATOR -> showPageTranslator = false
+            BackAction.CLOSE_TRANSLATOR -> closePageTranslator()
             BackAction.WEBVIEW_BACK -> activeWebView()?.goBack()
             BackAction.CLOSE_CHILD_TAB -> activeTab?.let { closeTabWithUndo(it.id) }
             BackAction.SYSTEM -> Unit
@@ -411,6 +420,14 @@ fun BrowserScreen(
             activeWebView()?.evaluateJavascript(PageScripts.applyTranslationsScript(filled)) { }
             pageTranslator.markApplied()
         }
+    }
+
+    val doneImageItems = pageState.imageItems.filter { it.status == ImageItemStatus.DONE }
+    LaunchedEffect(pageState.imageItems, activeTab?.id) {
+        val overlays = doneImageItems.map { item ->
+            PageImageOverlay(item.image.src, item.blocks, item.index)
+        }
+        activeWebView()?.evaluateJavascript(PageScripts.applyImageOverlayScript(overlays)) { }
     }
 
     DisposableEffect(Unit) {
@@ -863,10 +880,11 @@ fun BrowserScreen(
             if (showPageTranslator) {
                 PageTranslatorPanel(
                     controller = pageTranslator,
-                    onClose = { showPageTranslator = false },
+                    onClose = { closePageTranslator() },
                     onTranslateText = { pageTranslator.translateText() },
                     onRestore = {
                         activeWebView()?.evaluateJavascript(PageScripts.restoreTextScript()) { }
+                        activeWebView()?.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
                         pageTranslator.restore()
                     },
                     onThemeChange = { theme ->
@@ -892,6 +910,30 @@ fun BrowserScreen(
                         )
                     },
                     onModeChange = { changePageMode(it) },
+                    onTranslateImageVisible = {
+                        val view = activeWebView()
+                        val cookie = runCatching {
+                            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
+                        }.getOrNull()
+                        pageTranslator.translateVisibleImages(
+                            referer = activeTab?.url,
+                            userAgent = view?.settings?.userAgentString,
+                            cookie = cookie,
+                        )
+                    },
+                    onTranslateAllImages = {
+                        val view = activeWebView()
+                        val cookie = runCatching {
+                            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
+                        }.getOrNull()
+                        pageTranslator.translateAllImages(
+                            referer = activeTab?.url,
+                            userAgent = view?.settings?.userAgentString,
+                            cookie = cookie,
+                        )
+                    },
+                    onCancelImageBatch = { pageTranslator.cancelImageBatch() },
+                    onToggleVisibleOnly = { pageTranslator.setVisibleOnly(it) },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }

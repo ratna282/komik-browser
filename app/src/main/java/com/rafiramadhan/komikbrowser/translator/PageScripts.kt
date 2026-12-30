@@ -1,6 +1,7 @@
 package com.rafiramadhan.komikbrowser.translator
 
 import org.json.JSONArray
+import org.json.JSONObject
 import org.json.JSONTokener
 
 object PageScripts {
@@ -256,23 +257,212 @@ object PageScripts {
           try {
             var out = [];
             var seen = {};
-            var imgs = document.images || [];
+            var imgs = Array.prototype.slice.call(document.images || []);
+            var extra = document.querySelectorAll('img[data-src], img[data-original], img[data-lazy-src]');
+            for (var e = 0; e < extra.length; e++) {
+              if (imgs.indexOf(extra[e]) < 0) imgs.push(extra[e]);
+            }
+            function largestFromSrcset(srcset) {
+              if (!srcset) return '';
+              var best = '';
+              var bestScore = -1;
+              var parts = srcset.split(',');
+              for (var p = 0; p < parts.length; p++) {
+                var bits = parts[p].trim().split(/\s+/);
+                var url = bits[0];
+                if (!url) continue;
+                var score = 0;
+                if (bits[1]) {
+                  var m = bits[1].match(/^(\d+(?:\.\d+)?)(w|x)${'$'}/);
+                  if (m) score = parseFloat(m[1]) * (m[2] === 'x' ? 10000 : 1);
+                }
+                if (score > bestScore) { bestScore = score; best = url; }
+              }
+              return best;
+            }
+            function resolveSrc(img) {
+              var lazy = img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('data-lazy-src');
+              if (lazy && (lazy.indexOf('http://') === 0 || lazy.indexOf('https://') === 0)) return lazy;
+              var current = img.currentSrc || img.src || '';
+              if (current.indexOf('http://') === 0 || current.indexOf('https://') === 0) return current;
+              var largest = largestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset'));
+              if (largest && (largest.indexOf('http://') === 0 || largest.indexOf('https://') === 0)) return largest;
+              return current;
+            }
+            function snapshot(img) {
+              try {
+                var w = img.naturalWidth || 0;
+                var h = img.naturalHeight || 0;
+                if (w <= 0 || h <= 0 || w * h > 4000000) return null;
+                var canvas = document.createElement('canvas');
+                canvas.width = w;
+                canvas.height = h;
+                var ctx = canvas.getContext('2d');
+                if (!ctx) return null;
+                ctx.drawImage(img, 0, 0);
+                return canvas.toDataURL('image/jpeg', 0.85);
+              } catch (err) {
+                return null;
+              }
+            }
             for (var i = 0; i < imgs.length; i++) {
               var img = imgs[i];
-              var src = img.currentSrc || img.src || '';
+              var src = resolveSrc(img);
               if (src.indexOf('http://') !== 0 && src.indexOf('https://') !== 0) continue;
               var w = img.naturalWidth || 0;
               var h = img.naturalHeight || 0;
               if (w < 100 || h < 100) continue;
               if (seen[src]) continue;
-              if (img.getClientRects && img.getClientRects().length === 0) continue;
+              var visible = false;
+              if (img.getClientRects) {
+                var rects = img.getClientRects();
+                if (rects && rects.length > 0) {
+                  var r = img.getBoundingClientRect();
+                  var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+                  var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+                  visible = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+                }
+              }
               seen[src] = true;
-              out.push({ src: src, width: w, height: h });
-              if (out.length >= 40) break;
+              img.setAttribute('data-kb-img', String(out.length));
+              var current = img.currentSrc || img.src || '';
+              var dataUrl = (current.indexOf('blob:') === 0 || current.indexOf('data:') === 0) ? snapshot(img) : null;
+              out.push({ src: src, width: w, height: h, visible: visible, dataUrl: dataUrl });
+              if (out.length >= 150) break;
             }
             return JSON.stringify(out);
           } catch (e) {
             return JSON.stringify([]);
+          }
+        })()
+    """.trimIndent()
+
+    fun applyImageOverlayScript(overlays: List<PageImageOverlay>): String {
+        val items = JSONArray()
+        overlays.forEach { overlay ->
+            val blocks = JSONArray()
+            overlay.blocks.forEach { block ->
+                blocks.put(
+                    JSONObject()
+                        .put("left", block.rect.left.toDouble())
+                        .put("top", block.rect.top.toDouble())
+                        .put("right", block.rect.right.toDouble())
+                        .put("bottom", block.rect.bottom.toDouble())
+                        .put("text", block.translated),
+                )
+            }
+            items.put(JSONObject().put("src", overlay.src).put("index", overlay.index).put("blocks", blocks))
+        }
+        return """
+            (function() {
+              try {
+                var items = $items;
+                function cleanup() {
+                  if (window.__kbTrOverlayCleanup) {
+                    try { window.__kbTrOverlayCleanup(); } catch (e) {}
+                    window.__kbTrOverlayCleanup = null;
+                  }
+                  var old = document.getElementById('kb-tr-overlay-root');
+                  if (old && old.parentNode) old.parentNode.removeChild(old);
+                }
+                cleanup();
+                if (!items || items.length === 0) return true;
+                var root = document.createElement('div');
+                root.id = 'kb-tr-overlay-root';
+                root.style.position = 'fixed';
+                root.style.left = '0';
+                root.style.top = '0';
+                root.style.width = '100%';
+                root.style.height = '100%';
+                root.style.pointerEvents = 'none';
+                root.style.zIndex = '2147483000';
+                root.style.overflow = 'hidden';
+                if (document.body) document.body.appendChild(root);
+                function render() {
+                  root.innerHTML = '';
+                  var imgs = document.images || [];
+                  for (var k = 0; k < items.length; k++) {
+                    var item = items[k];
+                    for (var i = 0; i < imgs.length; i++) {
+                      var img = imgs[i];
+                      var src = img.currentSrc || img.src || '';
+                      var marked = img.getAttribute('data-kb-img');
+                      var indexMatch = item.index >= 0 && marked === String(item.index);
+                      if (!indexMatch && src !== item.src) continue;
+                      var rect = img.getBoundingClientRect();
+                      if (rect.width <= 0 || rect.height <= 0) continue;
+                      var viewportTop = rect.top + (window.scrollY ? 0 : 0);
+                      for (var b = 0; b < item.blocks.length; b++) {
+                        var block = item.blocks[b];
+                        var left = rect.left + (block.left / 1000) * rect.width;
+                        var top = rect.top + (block.top / 1000) * rect.height;
+                        var width = ((block.right - block.left) / 1000) * rect.width;
+                        var height = ((block.bottom - block.top) / 1000) * rect.height;
+                        if (width <= 1 || height <= 1) continue;
+                        var div = document.createElement('div');
+                        div.className = 'kb-tr-overlay-block';
+                        div.style.position = 'fixed';
+                        div.style.left = left + 'px';
+                        div.style.top = top + 'px';
+                        div.style.width = width + 'px';
+                        div.style.height = height + 'px';
+                        div.style.background = 'rgba(255,255,255,0.92)';
+                        div.style.color = '#111111';
+                        div.style.fontSize = Math.max(10, height * 0.42) + 'px';
+                        div.style.lineHeight = '1.1';
+                        div.style.overflow = 'hidden';
+                        div.style.display = 'flex';
+                        div.style.alignItems = 'center';
+                        div.style.justifyContent = 'center';
+                        div.style.textAlign = 'center';
+                        div.style.pointerEvents = 'none';
+                        div.style.boxSizing = 'border-box';
+                        div.textContent = block.text;
+                        root.appendChild(div);
+                      }
+                    }
+                  }
+                }
+                render();
+                var scheduled = false;
+                function schedule() {
+                  if (scheduled) return;
+                  scheduled = true;
+                  var raf = window.requestAnimationFrame || function(fn) { return setTimeout(fn, 16); };
+                  raf(function() { scheduled = false; render(); });
+                }
+                window.addEventListener('scroll', schedule, true);
+                window.addEventListener('resize', schedule);
+                var observer = null;
+                if (window.ResizeObserver) {
+                  observer = new ResizeObserver(schedule);
+                  if (document.body) observer.observe(document.body);
+                }
+                window.__kbTrOverlayCleanup = function() {
+                  window.removeEventListener('scroll', schedule, true);
+                  window.removeEventListener('resize', schedule);
+                  if (observer) observer.disconnect();
+                };
+                return true;
+              } catch (e) {
+                return false;
+              }
+            })()
+        """.trimIndent()
+    }
+
+    fun removeImageOverlayScript(): String = """
+        (function() {
+          try {
+            if (window.__kbTrOverlayCleanup) {
+              try { window.__kbTrOverlayCleanup(); } catch (e) {}
+              window.__kbTrOverlayCleanup = null;
+            }
+            var node = document.getElementById('kb-tr-overlay-root');
+            if (node && node.parentNode) node.parentNode.removeChild(node);
+            return true;
+          } catch (e) {
+            return false;
           }
         })()
     """.trimIndent()
@@ -304,7 +494,8 @@ object PageScripts {
                 val height = obj.optInt("height", 0)
                 if (!src.startsWith("http://") && !src.startsWith("https://")) continue
                 if (width < 100 || height < 100) continue
-                result += PageImage(src, width, height)
+                val visible = if (obj.has("visible")) obj.optBoolean("visible", true) else true
+                result += PageImage(src, width, height, visible)
             }
             result
         } catch (e: Exception) {
