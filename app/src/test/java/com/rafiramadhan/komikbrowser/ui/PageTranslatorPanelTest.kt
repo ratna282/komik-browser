@@ -121,24 +121,49 @@ class PageTranslatorPanelTest {
     private fun showPanel(
         controller: PageTranslationController,
         onClose: () -> Unit = {},
-        onTranslateText: () -> Unit = { controller.translateText() },
+        onTranslatePrimary: () -> Unit = {
+            when (controller.state.value.mode) {
+                PageTranslationMode.TEXT -> controller.translateText()
+                PageTranslationMode.IMAGE -> if (controller.state.value.visibleOnly) {
+                    controller.translateVisibleImages()
+                } else {
+                    controller.translateAllImages()
+                }
+                PageTranslationMode.ALL -> {
+                    controller.translateText()
+                    if (controller.state.value.visibleOnly) {
+                        controller.translateVisibleImages()
+                    } else {
+                        controller.translateAllImages()
+                    }
+                }
+            }
+        },
         onRestore: () -> Unit = { controller.restore() },
-        onSelectImage: (PageImage) -> Unit = { controller.selectImage(it) },
         onModeChange: (PageTranslationMode) -> Unit = { controller.setMode(it) },
         onThemeChange: (String) -> Unit = { controller.setReaderTheme(it) },
         onZoomChange: (Int) -> Unit = { controller.setReaderZoom(it) },
+        onAutoToggleChange: (Boolean) -> Unit = { controller.setAutoTranslate(it) },
+        onCancelImageBatch: () -> Unit = { controller.cancelImageBatch() },
+        onToggleVisibleOnly: (Boolean) -> Unit = { controller.setVisibleOnly(it) },
+        collapsed: Boolean = false,
+        onToggleCollapsed: (Boolean) -> Unit = {},
     ) {
         compose.setContent {
             KomikBrowserTheme {
                 PageTranslatorPanel(
                     controller = controller,
                     onClose = onClose,
-                    onTranslateText = onTranslateText,
+                    onTranslatePrimary = onTranslatePrimary,
                     onRestore = onRestore,
-                    onSelectImage = onSelectImage,
                     onModeChange = onModeChange,
                     onThemeChange = onThemeChange,
                     onZoomChange = onZoomChange,
+                    onAutoToggleChange = onAutoToggleChange,
+                    onCancelImageBatch = onCancelImageBatch,
+                    onToggleVisibleOnly = onToggleVisibleOnly,
+                    collapsed = collapsed,
+                    onToggleCollapsed = onToggleCollapsed,
                 )
             }
         }
@@ -164,21 +189,16 @@ class PageTranslatorPanelTest {
         compose.onNodeWithTag("page-translator-translate").performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithTag("page-translator-result").assertExists()
-        compose.onNodeWithText("Halo → Hello").assertExists()
-        compose.onNodeWithText("Dunia → World").assertExists()
-        compose.onNodeWithTag("page-translator-restore").assertDoesNotExist()
-
-        compose.runOnIdle { controller.markApplied() }
-        compose.waitForIdle()
-
+        // Results are applied on the page itself, not listed inside the panel.
+        compose.onNodeWithTag("page-translator-result").assertDoesNotExist()
+        compose.onNodeWithText("Halo → Hello").assertDoesNotExist()
         compose.onNodeWithTag("page-translator-restore").assertExists()
+
         compose.onNodeWithTag("page-translator-restore").performClick()
         compose.waitForIdle()
 
         assertTrue(restored)
         compose.onNodeWithTag("page-translator-restore").assertDoesNotExist()
-        compose.onNodeWithTag("page-translator-result").assertDoesNotExist()
     }
 
     @Test fun textModeShowsLoadingWhileWaitingAndErrorOnFailure() {
@@ -211,7 +231,7 @@ class PageTranslatorPanelTest {
         compose.onNodeWithText("Tidak ada gambar di halaman.").assertExists()
     }
 
-    @Test fun imageModeListsImagesAndSelectingShowsOverlayAndPairs() {
+    @Test fun imageModeShowsCountAndToggleWithoutPerImageListOrPreview() {
         val controller = newController()
         controller.setMode(PageTranslationMode.IMAGE)
         controller.onImages(
@@ -223,17 +243,15 @@ class PageTranslatorPanelTest {
         gateway.imageResult = listOf(TranslationBlock(BlockRect(0f, 0f, 100f, 100f), "Halo", "Hello"))
 
         showPanel(controller)
-        compose.onNodeWithTag("page-translator-image-0").assertExists()
-        compose.onNodeWithTag("page-translator-image-1").assertExists()
 
-        compose.onNodeWithTag("page-translator-image-0").performClick()
-        compose.waitUntil(timeoutMillis = 5_000) {
-            compose.onAllNodesWithTag("translator-overlay-text").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        compose.onNodeWithTag("translator-overlay-text").assertExists()
-        compose.onNodeWithText("Halo → Hello").assertExists()
-        assertEquals("https://s.test/a.png", loader.calls.single().first())
+        compose.onNodeWithTag("page-translator-image-count").assertExists()
+        compose.onNodeWithTag("page-translator-image-visible-toggle").assertExists()
+        compose.onNodeWithTag("page-translator-translate").assertExists()
+        compose.onNodeWithTag("page-translator-image-0").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-image-1").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-image-translate-all").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-image-result").assertDoesNotExist()
+        compose.onNodeWithTag("translator-overlay-text").assertDoesNotExist()
     }
 
     @Test fun closeAndModeButtonsInvokeCallbacks() {
@@ -258,9 +276,8 @@ class PageTranslatorPanelTest {
                 PageTranslatorPanel(
                     controller = controller,
                     onClose = {},
-                    onTranslateText = { controller.translateText() },
+                    onTranslatePrimary = { controller.translateText() },
                     onRestore = { controller.restore() },
-                    onSelectImage = { controller.selectImage(it) },
                     onModeChange = { controller.setMode(it) },
                     onThemeChange = { controller.setReaderTheme(it) },
                     onZoomChange = { controller.setReaderZoom(it) },
@@ -297,9 +314,9 @@ class PageTranslatorPanelTest {
 
         compose.onNodeWithTag("page-translator-translate").assertExists()
         compose.onNodeWithTag("page-translator-image-visible-toggle").assertExists()
-        compose.onNodeWithTag("page-translator-image-translate-visible").assertExists()
-        compose.onNodeWithTag("page-translator-image-translate-all").assertExists()
-        compose.onNodeWithTag("page-translator-image-0").assertExists()
+        compose.onNodeWithTag("page-translator-image-translate-all").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-image-translate-visible").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-image-0").assertDoesNotExist()
     }
 
     @Test fun imageBatchShowsCancelAndProgressAndDoneStatus() {
@@ -314,29 +331,17 @@ class PageTranslatorPanelTest {
         val gate = CompletableDeferred<Unit>()
         gateway.imageGate = gate
         gateway.imageResult = listOf(TranslationBlock(BlockRect(10f, 20f, 30f, 40f), "Halo", "Hello"))
-        compose.setContent {
-            KomikBrowserTheme {
-                PageTranslatorPanel(
-                    controller = controller,
-                    onClose = {},
-                    onTranslateText = { controller.translateText() },
-                    onRestore = {
-                        controller.restore()
-                    },
-                    onSelectImage = { controller.selectImage(it) },
-                    onModeChange = { controller.setMode(it) },
-                    onTranslateImageVisible = { controller.translateVisibleImages() },
-                    onTranslateAllImages = { controller.translateAllImages() },
-                    onCancelImageBatch = { controller.cancelImageBatch() },
-                    onToggleVisibleOnly = { controller.setVisibleOnly(it) },
-                )
-            }
-        }
+        showPanel(controller)
         compose.waitForIdle()
 
         compose.onNodeWithText("Hanya Terlihat: Ya").assertExists()
         compose.onNodeWithTag("page-translator-image-1").assertDoesNotExist()
-        compose.onNodeWithTag("page-translator-image-translate-all").performClick()
+        // Turn the visible-only filter off, then the single primary button
+        // must start a batch over both images.
+        compose.onNodeWithTag("page-translator-image-visible-toggle").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Hanya Terlihat: Tidak").assertExists()
+        compose.onNodeWithTag("page-translator-translate").performClick()
         compose.waitForIdle()
 
         assertTrue(controller.state.value.imageBatchRunning)
@@ -350,11 +355,32 @@ class PageTranslatorPanelTest {
         assertTrue(!controller.state.value.imageBatchRunning)
         assertEquals(ImageItemStatus.PENDING, controller.state.value.imageItems[0].status)
         compose.onNodeWithTag("page-translator-image-cancel").assertDoesNotExist()
+    }
 
-        // Hidden image becomes visible in the list once the visible-only filter is off.
-        compose.onNodeWithTag("page-translator-image-visible-toggle").performClick()
+    @Test fun autoSwitchInvokesCallbackAndReflectsState() {
+        val controller = newController()
+        var toggled: Boolean? = null
+        showPanel(controller, onAutoToggleChange = { toggled = it; controller.setAutoTranslate(it) })
+
+        compose.onNodeWithTag("page-translator-auto-toggle").performClick()
         compose.waitForIdle()
-        compose.onNodeWithTag("page-translator-image-1").assertExists()
+
+        assertEquals(true, toggled)
+        assertTrue(controller.state.value.autoTranslate)
+    }
+
+    @Test fun collapsedShowsMiniBarWithRestoreAndExpand() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        gateway.pageResult = listOf("Hello")
+        var expanded = false
+
+        showPanel(controller, collapsed = true, onToggleCollapsed = { expanded = !it })
+        compose.onNodeWithTag("page-translator-mini-bar").assertExists()
+        compose.onNodeWithTag("page-translator-title").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-expand").performClick()
+        compose.waitForIdle()
+        assertTrue(expanded)
     }
 
     private companion object {

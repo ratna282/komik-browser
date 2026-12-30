@@ -1,6 +1,5 @@
 package com.rafiramadhan.komikbrowser.ui.translator
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,44 +23,56 @@ import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.translator.ImageItemStatus
 import com.rafiramadhan.komikbrowser.translator.PageImage
-import com.rafiramadhan.komikbrowser.translator.PageImageItem
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
+import com.rafiramadhan.komikbrowser.translator.PageTranslationState
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PageTranslatorPanel(
     controller: PageTranslationController,
     onClose: () -> Unit,
-    onTranslateText: () -> Unit,
+    onTranslatePrimary: () -> Unit = {},
     onRestore: () -> Unit,
-    onSelectImage: (PageImage) -> Unit,
     onModeChange: (PageTranslationMode) -> Unit,
     modifier: Modifier = Modifier,
     onThemeChange: (String) -> Unit = {},
     onZoomChange: (Int) -> Unit = {},
-    onTranslateImageVisible: () -> Unit = {},
-    onTranslateAllImages: () -> Unit = {},
+    onAutoToggleChange: (Boolean) -> Unit = {},
     onCancelImageBatch: () -> Unit = {},
     onToggleVisibleOnly: (Boolean) -> Unit = {},
+    collapsed: Boolean = false,
+    onToggleCollapsed: (Boolean) -> Unit = {},
+    // Legacy callbacks kept only until BrowserScreen wiring is updated.
+    onTranslateText: () -> Unit = {},
+    onSelectImage: (PageImage) -> Unit = {},
+    onTranslateImageVisible: () -> Unit = {},
+    onTranslateAllImages: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
+
+    if (collapsed) {
+        TranslatorMiniBar(
+            state = state,
+            onClose = onClose,
+            onRestore = onRestore,
+            onCancelImageBatch = onCancelImageBatch,
+            onExpand = { onToggleCollapsed(false) },
+            modifier = modifier,
+        )
+        return
+    }
 
     Surface(
         modifier = modifier.fillMaxWidth().testTag("page-translator-panel"),
@@ -89,6 +100,19 @@ fun PageTranslatorPanel(
                 ) {
                     Icon(Icons.Default.Close, contentDescription = "Tutup panel terjemahan")
                 }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Text("Otomatis", style = MaterialTheme.typography.bodyLarge)
+                Switch(
+                    checked = state.autoTranslate,
+                    onCheckedChange = onAutoToggleChange,
+                    modifier = Modifier.testTag("page-translator-auto-toggle"),
+                )
             }
 
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
@@ -208,32 +232,6 @@ fun PageTranslatorPanel(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
-                Button(
-                    onClick = onTranslateText,
-                    enabled = state.textBlocks.isNotEmpty() && !state.isLoading,
-                    modifier = Modifier.fillMaxWidth().testTag("page-translator-translate"),
-                ) {
-                    Text("Terjemahkan halaman")
-                }
-                val translations = state.translations
-                if (translations != null) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth().testTag("page-translator-result"),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        translations.forEach { item ->
-                            Text("${item.original} → ${item.translated}")
-                        }
-                    }
-                    if (state.applied) {
-                        OutlinedButton(
-                            onClick = onRestore,
-                            modifier = Modifier.fillMaxWidth().testTag("page-translator-restore"),
-                        ) {
-                            Text("Kembalikan teks asli")
-                        }
-                    }
-                }
             }
 
             if (state.mode == PageTranslationMode.IMAGE || state.mode == PageTranslationMode.ALL) {
@@ -246,44 +244,11 @@ fun PageTranslatorPanel(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.testTag("page-translator-image-count"),
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                    OutlinedButton(
+                        onClick = { onToggleVisibleOnly(!state.visibleOnly) },
+                        modifier = Modifier.heightIn(min = 40.dp).testTag("page-translator-image-visible-toggle"),
                     ) {
-                        OutlinedButton(
-                            onClick = { onToggleVisibleOnly(!state.visibleOnly) },
-                            modifier = Modifier.heightIn(min = 40.dp).testTag("page-translator-image-visible-toggle"),
-                        ) {
-                            Text(if (state.visibleOnly) "Hanya Terlihat: Ya" else "Hanya Terlihat: Tidak")
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Button(
-                            onClick = onTranslateImageVisible,
-                            enabled = !state.imageBatchRunning && !state.isLoading,
-                            modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("page-translator-image-translate-visible"),
-                        ) {
-                            Text("Hanya Terlihat")
-                        }
-                        OutlinedButton(
-                            onClick = onTranslateAllImages,
-                            enabled = !state.imageBatchRunning && !state.isLoading,
-                            modifier = Modifier.weight(1f).heightIn(min = 44.dp).testTag("page-translator-image-translate-all"),
-                        ) {
-                            Text("Terjemahkan Semua")
-                        }
-                    }
-                    if (state.imageBatchRunning) {
-                        OutlinedButton(
-                            onClick = onCancelImageBatch,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("page-translator-image-cancel"),
-                        ) {
-                            Text("Batalkan")
-                        }
+                        Text(if (state.visibleOnly) "Hanya Terlihat: Ya" else "Hanya Terlihat: Tidak")
                     }
                     if (state.imageProgressTotal > 0) {
                         Text(
@@ -293,87 +258,144 @@ fun PageTranslatorPanel(
                             modifier = Modifier.testTag("page-translator-image-progress"),
                         )
                     }
-                    state.images.forEachIndexed { index, image ->
-                        val item = state.imageItems.firstOrNull { it.index == index }
-                        if (!state.visibleOnly || image.visible || item?.status == ImageItemStatus.DONE) {
-                            OutlinedButton(
-                                onClick = { onSelectImage(image) },
-                                enabled = !state.isLoading,
-                                modifier = Modifier.fillMaxWidth().testTag("page-translator-image-$index"),
-                            ) {
-                                Text(
-                                    "#${index + 1} - ${image.width}x${image.height} - ${shortUrl(image.src)}" +
-                                        imageItemSuffix(item),
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val selected = state.selectedImage
-                val bytes = state.selectedImageBytes
-                val bitmap by produceState<ImageBitmap?>(initialValue = null, key1 = bytes) {
-                    value = if (bytes == null) {
-                        null
-                    } else {
-                        withContext(Dispatchers.Default) {
-                            runCatching { decodePreview(bytes.bytes) }.getOrNull()
-                        }
-                    }
-                }
-                val preview = bitmap
-                if (selected != null && preview != null) {
-                    ComicOverlay(
-                        image = preview,
-                        imageWidth = selected.width,
-                        imageHeight = selected.height,
-                        blocks = state.imageResult.orEmpty(),
-                    )
-                }
-                val blocks = state.imageResult
-                if (blocks != null) {
-                    if (blocks.isEmpty()) {
-                        Text("Tidak ada teks terdeteksi.")
-                    } else {
-                        Column(
-                            modifier = Modifier.fillMaxWidth().testTag("page-translator-image-result"),
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                    if (state.imageBatchRunning) {
+                        OutlinedButton(
+                            onClick = onCancelImageBatch,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag("page-translator-image-cancel"),
                         ) {
-                            blocks.forEach { block ->
-                                Text("${block.original} → ${block.translated}")
-                            }
+                            Text("Batalkan")
                         }
                     }
+                }
+            }
+
+            val hasTextWork = state.mode != PageTranslationMode.IMAGE && state.textBlocks.isNotEmpty()
+            val hasImageWork = state.mode != PageTranslationMode.TEXT && state.images.isNotEmpty()
+            Button(
+                onClick = onTranslatePrimary,
+                enabled = (hasTextWork || hasImageWork) && !state.isLoading && !state.imageBatchRunning,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("page-translator-translate"),
+            ) {
+                Text(
+                    when (state.mode) {
+                        PageTranslationMode.TEXT -> "Terjemahkan Teks"
+                        PageTranslationMode.IMAGE -> "Terjemahkan Gambar"
+                        PageTranslationMode.ALL -> "Terjemahkan Semua"
+                    },
+                )
+            }
+
+            if (state.translations != null || state.imageItems.any { it.status == ImageItemStatus.DONE }) {
+                OutlinedButton(
+                    onClick = onRestore,
+                    modifier = Modifier.fillMaxWidth().testTag("page-translator-restore"),
+                ) {
+                    Text("Kembalikan teks asli")
                 }
             }
         }
     }
 }
 
-private fun imageItemSuffix(item: PageImageItem?): String {
-    val status = item?.status ?: return ""
-    return when (status) {
-        ImageItemStatus.PENDING -> " - Menunggu"
-        ImageItemStatus.TRANSLATING -> " - Menerjemahkan..."
-        ImageItemStatus.DONE -> " - Selesai (${item.blocks.size})"
-        ImageItemStatus.NO_TEXT -> " - Tidak ada teks"
-        ImageItemStatus.ERROR -> " - Gagal"
+@Composable
+private fun TranslatorMiniBar(
+    state: PageTranslationState,
+    onClose: () -> Unit,
+    onRestore: () -> Unit,
+    onCancelImageBatch: () -> Unit,
+    onExpand: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Surface(
+        modifier = modifier.fillMaxWidth().testTag("page-translator-mini-bar"),
+        tonalElevation = 3.dp,
+        shadowElevation = 8.dp,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    miniStatusText(state),
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.weight(1f),
+                )
+                if (state.imageBatchRunning) {
+                    OutlinedButton(
+                        onClick = onCancelImageBatch,
+                        modifier = Modifier.heightIn(min = 40.dp).testTag("page-translator-image-cancel"),
+                    ) {
+                        Text("Batalkan")
+                    }
+                }
+                if (state.translations != null || state.imageItems.any { it.status == ImageItemStatus.DONE }) {
+                    OutlinedButton(
+                        onClick = onRestore,
+                        modifier = Modifier.heightIn(min = 40.dp).testTag("page-translator-restore"),
+                    ) {
+                        Text("Kembalikan asli")
+                    }
+                }
+                OutlinedButton(
+                    onClick = onExpand,
+                    modifier = Modifier.heightIn(min = 40.dp).testTag("page-translator-expand"),
+                ) {
+                    Text("Perluas")
+                }
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier.size(40.dp).testTag("page-translator-close"),
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Tutup panel terjemahan")
+                }
+            }
+            if (state.imageBatchRunning || state.isLoading) {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth().testTag("page-translator-loading"),
+                )
+            }
+            if (state.imageProgressTotal > 0) {
+                Text(
+                    "Progres gambar: ${state.imageProgressDone}/${state.imageProgressTotal}" +
+                        if (state.imageProgressFailed > 0) " (gagal ${state.imageProgressFailed})" else "",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("page-translator-image-progress"),
+                )
+            }
+            if (state.progressTotal > 0) {
+                Text(
+                    "Batch ${state.progressChunk}/${state.progressTotal}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.testTag("page-translator-text-progress"),
+                )
+            }
+            state.error?.let { error ->
+                Text(
+                    error,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.testTag("page-translator-error"),
+                )
+            }
+        }
     }
 }
 
-private fun shortUrl(url: String): String =
-    if (url.length <= 60) url else url.take(57) + "..."
-
-private fun decodePreview(bytes: ByteArray, maxDimension: Int = 1280): ImageBitmap? {
-    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-    var sample = 1
-    while (bounds.outWidth / sample > maxDimension || bounds.outHeight / sample > maxDimension) {
-        sample *= 2
-    }
-    val options = BitmapFactory.Options().apply { inSampleSize = sample }
-    return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)?.asImageBitmap()
+private fun miniStatusText(state: PageTranslationState): String = when {
+    state.imageBatchRunning -> "Menerjemahkan gambar..."
+    state.isLoading -> "Menerjemahkan teks..."
+    state.error != null -> "Terjemahan berhenti karena kesalahan."
+    state.translations != null && state.imageItems.any { it.status == ImageItemStatus.DONE } ->
+        "Teks dan gambar selesai diterjemahkan."
+    state.translations != null -> "Teks selesai diterjemahkan."
+    state.imageItems.any { it.status == ImageItemStatus.DONE } -> "Gambar selesai diterjemahkan."
+    else -> "Siap menerjemahkan."
 }
