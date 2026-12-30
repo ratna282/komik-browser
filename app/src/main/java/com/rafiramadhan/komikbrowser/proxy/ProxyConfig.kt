@@ -4,6 +4,7 @@ import org.json.JSONObject
 
 enum class ProxyType(val jsonValue: String) {
     HTTP("http"),
+    HTTPS("https"),
     SOCKS5("socks5"),
 }
 
@@ -29,6 +30,7 @@ data class ProxyConfig(
         fun fromJson(o: JSONObject): ProxyConfig {
             val type = when (o.optString("type").lowercase()) {
                 "http" -> ProxyType.HTTP
+                "https" -> ProxyType.HTTPS
                 "socks5" -> ProxyType.SOCKS5
                 else -> throw IllegalArgumentException("Jenis proxy tidak dikenal.")
             }

@@ -70,7 +70,7 @@ class AppRoutesTest {
 
         compose.onNodeWithText("Proxy").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Belum ada proxy.").assertIsDisplayed()
+        compose.onNodeWithText("Gunakan proxy untuk browser").assertIsDisplayed()
         compose.onNodeWithContentDescription("Kembali").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()

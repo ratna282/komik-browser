@@ -42,7 +42,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rafiramadhan.komikbrowser.ui.adblock.AdblockDnsSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BookmarksScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
-import com.rafiramadhan.komikbrowser.ui.proxy.ProxyScreen
+import com.rafiramadhan.komikbrowser.ui.proxy.ProxySettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.TranslatorScreen
 enum class AppSection(val label: String) {
@@ -135,16 +135,12 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     controller = viewModel.translatorController,
                     onBack = { navigateBack() },
                 )
-                "proxy" -> ProxyScreen(
-                    proxies = viewModel.proxies,
-                    activeProxyId = viewModel.settings.activeProxyId,
-                    proxyEnabled = viewModel.settings.proxyEnabled,
-                    onSetActive = { id -> viewModel.setActiveProxy(id) },
-                    onToggleEnabled = { enabled -> viewModel.setProxyEnabled(enabled) },
-                    onSave = { proxy -> viewModel.saveProxy(proxy) },
-                    onDelete = { id -> viewModel.deleteProxy(id) },
+                "proxy" -> ProxySettingsScreen(
+                    settings = viewModel.proxySettings,
+                    webViewSupported = viewModel.proxyWebViewSupported,
+                    onSave = { next -> viewModel.updateProxySettings(next) },
+                    onTest = { current -> viewModel.proxyController.testProxy(current) },
                     onBack = { navigateBack() },
-                    tester = viewModel.proxyTester,
                 )
                 "adblock-dns", "ublockdns", "ublock" -> Column(Modifier.fillMaxSize()) {
                     TopAppBar(

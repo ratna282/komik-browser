@@ -23,9 +23,11 @@ import com.rafiramadhan.komikbrowser.browser.HistoryEntry
 import com.rafiramadhan.komikbrowser.browser.HistoryStore
 import com.rafiramadhan.komikbrowser.browser.TabManager
 import com.rafiramadhan.komikbrowser.browser.TabStateCodec
-import com.rafiramadhan.komikbrowser.proxy.ProxyConfig
-import com.rafiramadhan.komikbrowser.proxy.ProxyStore
-import com.rafiramadhan.komikbrowser.proxy.ProxyTester
+import com.rafiramadhan.komikbrowser.proxy.AndroidWebViewProxySink
+import com.rafiramadhan.komikbrowser.proxy.BrowserProxyController
+import com.rafiramadhan.komikbrowser.proxy.ProxySettings
+import com.rafiramadhan.komikbrowser.proxy.ProxyStorage
+import com.rafiramadhan.komikbrowser.proxy.isWebViewProxyOverrideSupported
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.KeyValueStore
@@ -48,28 +50,40 @@ class AppViewModel(
     var settings by mutableStateOf(settingsStore.load())
         private set
 
+    val dnsAdblockStorage = DnsAdblockStorage(store)
+    val proxyStorage = ProxyStorage(store)
+    var proxySettings by mutableStateOf(proxyStorage.load())
+        private set
+    val proxyController = BrowserProxyController(
+        sink = AndroidWebViewProxySink(),
+        supportsWebViewOverride = { isWebViewProxyOverrideSupported() },
+        aiHostProvider = { runCatching { java.net.URI(settingsStore.load().ai.baseUrl).host }.getOrNull() },
+        dohHostProvider = { runCatching { java.net.URI(dnsAdblockStorage.loadConfig().dohUrl).host }.getOrNull() },
+    )
+    val proxyWebViewSupported: Boolean get() = proxyController.webViewSupported()
+
     init {
-        DnsAdblockStorage(store).migrateLegacyBrowserSettings(settings.dohUrl, settings.adblockEnabled)
+        dnsAdblockStorage.migrateLegacyBrowserSettings(settings.dohUrl, settings.adblockEnabled)
+        proxyController.apply(proxySettings)
     }
 
     val tabManager = TabManager()
     val historyStore = HistoryStore(store)
     val downloadStore = DownloadStore(store)
     val bookmarkStore = BookmarkStore(store)
-    val proxyStore = ProxyStore(store)
-    val proxyTester = ProxyTester()
-    val proxies = mutableStateListOf<ProxyConfig>().apply { addAll(proxyStore.all()) }
     val browserController = BrowserController(tabManager, historyStore, downloadStore)
     val history = mutableStateListOf<HistoryEntry>()
     val downloads = mutableStateListOf<DownloadEntry>()
     val bookmarks = mutableStateListOf<Bookmark>()
-    val httpClient: OkHttpClient = OkHttpClient.Builder().build()
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .proxySelector(proxyController.proxySelector())
+        .build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
     val dohDnsResolver = DohDnsResolver(httpClient)
     val dnsAdblockController = AdblockDnsController(
         scope = viewModelScope,
-        storage = DnsAdblockStorage(store),
+        storage = dnsAdblockStorage,
         resolver = dohDnsResolver,
         aiBaseUrlProvider = { settingsStore.load().ai.baseUrl },
     )
@@ -98,30 +112,15 @@ class AppViewModel(
         settingsStore.save(next)
     }
 
-    fun refreshProxies() {
-        proxies.clear()
-        proxies.addAll(proxyStore.all())
+    fun updateProxySettings(next: ProxySettings) {
+        proxySettings = next
+        proxyStorage.save(next)
+        proxyController.apply(next)
     }
 
-    fun setProxyEnabled(enabled: Boolean) {
-        updateSettings(settings.copy(proxyEnabled = enabled))
-    }
-
-    fun setActiveProxy(id: String?) {
-        updateSettings(settings.copy(activeProxyId = id))
-    }
-
-    fun saveProxy(proxy: ProxyConfig) {
-        proxyStore.save(proxy)
-        refreshProxies()
-    }
-
-    fun deleteProxy(id: String) {
-        proxyStore.remove(id)
-        refreshProxies()
-        if (settings.activeProxyId == id) {
-            updateSettings(settings.copy(activeProxyId = null, proxyEnabled = false))
-        }
+    override fun onCleared() {
+        proxyController.close()
+        super.onCleared()
     }
 
     fun refreshHistory() {

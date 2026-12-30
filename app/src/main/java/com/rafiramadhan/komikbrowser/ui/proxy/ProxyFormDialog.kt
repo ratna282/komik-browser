@@ -166,10 +166,20 @@ fun ProxyFormDialog(
                                 count = ProxyType.entries.size,
                             ),
                             modifier = Modifier.testTag(
-                                if (candidate == ProxyType.HTTP) "proxy-type-http" else "proxy-type-socks5",
+                                when (candidate) {
+                                    ProxyType.HTTP -> "proxy-type-http"
+                                    ProxyType.HTTPS -> "proxy-type-https"
+                                    ProxyType.SOCKS5 -> "proxy-type-socks5"
+                                },
                             ),
                             label = {
-                                Text(if (candidate == ProxyType.HTTP) "HTTP" else "SOCKS5")
+                                Text(
+                                    when (candidate) {
+                                        ProxyType.HTTP -> "HTTP"
+                                        ProxyType.HTTPS -> "HTTPS"
+                                        ProxyType.SOCKS5 -> "SOCKS5"
+                                    },
+                                )
                             },
                         )
                     }

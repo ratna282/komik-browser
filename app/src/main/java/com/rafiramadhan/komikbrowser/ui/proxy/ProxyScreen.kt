@@ -160,7 +160,11 @@ fun ProxyScreen(
                                             style = MaterialTheme.typography.titleMedium,
                                         )
                                         Text(
-                                            if (proxy.type == ProxyType.SOCKS5) "SOCKS5" else "HTTP",
+                                            when (proxy.type) {
+                                                ProxyType.SOCKS5 -> "SOCKS5"
+                                                ProxyType.HTTPS -> "HTTPS"
+                                                ProxyType.HTTP -> "HTTP"
+                                            },
                                             style = MaterialTheme.typography.bodySmall,
                                         )
                                         Text(
