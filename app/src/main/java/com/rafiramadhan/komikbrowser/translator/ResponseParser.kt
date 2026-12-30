@@ -7,6 +7,31 @@ object ResponseParser {
 
     fun parseText(content: String): String = content.trim()
 
+    fun parsePageTranslations(content: String, count: Int): List<String?> {
+        val start = content.indexOf('{')
+        val end = content.lastIndexOf('}')
+        if (start < 0 || end <= start) throw AiException(INVALID_IMAGE_RESPONSE)
+        return try {
+            val root = JSONObject(content.substring(start, end + 1))
+            val array = root.optJSONArray("translations") ?: throw AiException(INVALID_IMAGE_RESPONSE)
+            val result = MutableList<String?>(count) { null }
+            for (i in 0 until array.length()) {
+                val obj = array.optJSONObject(i) ?: continue
+                val id = obj.optInt("id", -1)
+                if (id !in 0 until count) continue
+                if (result[id] != null) continue
+                val text = obj.optString("text").trim()
+                if (text.isEmpty()) continue
+                result[id] = text
+            }
+            result
+        } catch (e: AiException) {
+            throw e
+        } catch (e: Exception) {
+            throw AiException(INVALID_IMAGE_RESPONSE)
+        }
+    }
+
     fun parseImage(content: String, imageWidth: Int, imageHeight: Int): List<TranslationBlock> {
         val start = content.indexOf('{')
         val end = content.lastIndexOf('}')

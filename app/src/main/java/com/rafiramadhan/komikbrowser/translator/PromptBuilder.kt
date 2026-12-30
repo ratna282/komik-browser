@@ -11,6 +11,23 @@ object PromptBuilder {
     fun textUserPrompt(text: String): String =
         "Terjemahkan teks komik berikut. Balas hanya hasil terjemahan tanpa penjelasan.\n\n$text"
 
+    fun pageTextSystemPrompt(targetLanguage: String, styleInstruction: String): String {
+        val base = "Kamu penerjemah halaman web. Terjemahkan setiap teks ke $targetLanguage. " +
+            "Pertahankan nama karakter dan istilah yang tidak perlu diterjemahkan. " +
+            "Jawab HANYA dengan JSON valid."
+        val style = styleInstruction.trim()
+        return if (style.isEmpty()) base else "$base Gaya tambahan dari pengguna: $style."
+    }
+
+    fun pageTextUserPrompt(blocks: List<String>): String = buildString {
+        append("Terjemahkan teks halaman web berikut. Setiap teks punya id.\n")
+        append("Balas HANYA dengan JSON valid berbentuk: {\"translations\":[{\"id\":0,\"text\":\"...\"}]}\n")
+        append("Sertakan semua id. Jangan menambah penjelasan.\n\n")
+        blocks.forEachIndexed { index, block ->
+            append("[").append(index).append("] ").append(block).append("\n")
+        }
+    }
+
     fun imageUserPrompt(imageWidth: Int, imageHeight: Int): String =
         "Terjemahkan semua teks pada gambar komik ini.\n" +
             "Balas HANYA dengan JSON valid berbentuk:\n" +

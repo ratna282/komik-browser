@@ -23,7 +23,28 @@ interface AiGateway {
         height: Int,
     ): List<TranslationBlock>
     suspend fun testConnection(settings: AiSettings)
+    suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?>
 }
+
+data class PageImage(val src: String, val width: Int, val height: Int)
+
+class PageImageBytes(val bytes: ByteArray, val mimeType: String)
+
+data class PageTextTranslation(val index: Int, val original: String, val translated: String)
+
+enum class PageTranslationMode { TEXT, IMAGE }
+
+data class PageTranslationState(
+    val mode: PageTranslationMode = PageTranslationMode.TEXT,
+    val isLoading: Boolean = false,
+    val error: String? = null,
+    val textBlocks: List<String> = emptyList(),
+    val translations: List<PageTextTranslation>? = null,
+    val images: List<PageImage> = emptyList(),
+    val selectedImage: PageImage? = null,
+    val imageResult: List<TranslationBlock>? = null,
+    val applied: Boolean = false,
+)
 
 data class TranslatorUiState(
     val ai: AiSettings = AiSettings(),

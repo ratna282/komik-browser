@@ -1,0 +1,108 @@
+package com.rafiramadhan.komikbrowser.translator
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class PageImageLoaderTest {
+    private lateinit var server: MockWebServer
+    private lateinit var loader: PageImageLoader
+
+    @Before fun setUp() {
+        server = MockWebServer()
+        server.start()
+        loader = PageImageLoader(OkHttpClient())
+    }
+
+    @After fun tearDown() {
+        runCatching { server.shutdown() }
+    }
+
+    @Test fun loadSendsRefererUserAgentCookieAndReadsMime() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setHeader("Content-Type", "image/webp; charset=binary")
+                .setBody(Buffer().write(byteArrayOf(1, 2, 3))),
+        )
+
+        val result = runBlocking {
+            loader.load(
+                url = server.url("/img/page.webp").toString(),
+                referer = "https://komik.test/chapter/1",
+                userAgent = "KomikBrowser/1.0",
+                cookie = "session=abc",
+            )
+        }
+
+        assertArrayEquals(byteArrayOf(1, 2, 3), result.bytes)
+        assertEquals("image/webp", result.mimeType)
+        val request = server.takeRequest()
+        assertEquals("GET", request.method)
+        assertEquals("https://komik.test/chapter/1", request.getHeader("Referer"))
+        assertEquals("KomikBrowser/1.0", request.getHeader("User-Agent"))
+        assertEquals("session=abc", request.getHeader("Cookie"))
+    }
+
+    @Test fun loadFallsBackToExtensionMimeWhenHeaderMissing() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(Buffer().write(byteArrayOf(9))),
+        )
+
+        val result = runBlocking {
+            loader.load(server.url("/img/page.png").toString(), null, null, null)
+        }
+
+        assertEquals("image/png", result.mimeType)
+    }
+
+    @Test fun loadRejectsNonHttpUrl() {
+        val error = runCatching {
+            runBlocking { loader.load("file:///sdcard/a.png", null, null, null) }
+        }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertEquals("Gagal mengunduh gambar halaman.", error!!.message)
+    }
+
+    @Test fun loadMapsHttpErrorToIndonesianMessage() {
+        server.enqueue(MockResponse().setResponseCode(403).setBody("forbidden"))
+
+        val error = runCatching {
+            runBlocking { loader.load(server.url("/img/a.jpg").toString(), null, null, null) }
+        }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertEquals("Gagal mengunduh gambar halaman.", error!!.message)
+    }
+
+    @Test fun loadRejectsBodyLargerThanLimit() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(Buffer().write(ByteArray(PageImageLoader.MAX_BYTES + 1))),
+        )
+
+        val error = runCatching {
+            runBlocking { loader.load(server.url("/img/big.jpg").toString(), null, null, null) }
+        }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertEquals("Gagal mengunduh gambar halaman.", error!!.message)
+    }
+}

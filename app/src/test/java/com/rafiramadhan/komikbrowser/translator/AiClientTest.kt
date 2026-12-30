@@ -168,6 +168,31 @@ class AiClientTest {
         assertTrue(error is AiException)
     }
 
+    @Test fun translatePageTextSendsNumberedBlocksAndParsesTranslations() {
+        val content = "{\"translations\":[{\"id\":0,\"text\":\"Hello\"},{\"id\":1,\"text\":\"World\"}]}"
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"choices\":[{\"message\":{\"content\":${JSONObject.quote(content)}}}]}"),
+        )
+
+        val result = runBlocking {
+            client.translatePageText(settings, listOf("Halo", "Dunia"))
+        }
+
+        assertEquals(listOf("Hello", "World"), result)
+        val request = server.takeRequest()
+        assertEquals("POST", request.method)
+        assertEquals("/v1/chat/completions", request.path)
+        val body = JSONObject(request.body.readUtf8())
+        assertEquals("plan", body.getString("model"))
+        val messages = body.getJSONArray("messages")
+        assertTrue(messages.getJSONObject(0).getString("content").contains("bahasa gaul"))
+        val userPrompt = messages.getJSONObject(1).getString("content")
+        assertTrue(userPrompt.contains("[0] Halo"))
+        assertTrue(userPrompt.contains("[1] Dunia"))
+    }
+
     @Test fun listModelsReadsDataIds() {
         server.enqueue(
             MockResponse()

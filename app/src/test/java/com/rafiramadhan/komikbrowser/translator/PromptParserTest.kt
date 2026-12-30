@@ -109,4 +109,43 @@ class PromptParserTest {
         assertEquals("Halo", ResponseParser.parseText("  Halo  "))
         assertEquals("", ResponseParser.parseText("   "))
     }
+
+    @Test fun pageTextSystemPromptContainsLanguageAndStyle() {
+        val prompt = PromptBuilder.pageTextSystemPrompt("Indonesia", "bahasa gaul")
+
+        assertTrue(prompt.contains("Indonesia"))
+        assertTrue(prompt.contains("bahasa gaul"))
+        assertTrue(prompt.contains("JSON"))
+        assertFalse(PromptBuilder.pageTextSystemPrompt("Indonesia", "  ").contains("Gaya tambahan"))
+    }
+
+    @Test fun pageTextUserPromptNumbersEveryBlockAndAsksJson() {
+        val prompt = PromptBuilder.pageTextUserPrompt(listOf("Halo", "Dunia"))
+
+        assertTrue(prompt.contains("[0] Halo"))
+        assertTrue(prompt.contains("[1] Dunia"))
+        assertTrue(prompt.contains("translations"))
+        assertTrue(prompt.contains("\"id\""))
+    }
+
+    @Test fun parsePageTranslationsReadsFencedJsonAndKeepsMissingIdsNull() {
+        val content = """
+            Berikut:
+            ```json
+            {"translations":[{"id":2,"text":" Dua "},{"id":0,"text":"Nol"},{"id":9,"text":"Luar"},{"id":0,"text":"Duplikat"}]}
+            ```
+        """.trimIndent()
+
+        val result = ResponseParser.parsePageTranslations(content, 3)
+
+        assertEquals(listOf("Nol", null, "Dua"), result)
+    }
+
+    @Test fun parsePageTranslationsThrowsOnInvalidInput() {
+        listOf("bukan json", "{\"foo\":[]}", "{\"translations\":\"nope\"}", "").forEach { raw ->
+            val error = runCatching { ResponseParser.parsePageTranslations(raw, 2) }.exceptionOrNull()
+            assertTrue("input=$raw error=$error", error is AiException)
+            assertEquals("Respons model bukan JSON yang valid.", error!!.message)
+        }
+    }
 }

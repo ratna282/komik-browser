@@ -51,6 +51,9 @@ class TranslatorControllerTest {
             connectionError?.let { throw it }
         }
 
+        override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> =
+            emptyList()
+
         override suspend fun listModels(baseUrl: String, apiKey: String): List<String> {
             modelsCalls += baseUrl to apiKey
             modelsError?.let { throw it }

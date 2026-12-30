@@ -80,6 +80,24 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
         extractContent(body)
     }
 
+    override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> =
+        withContext(Dispatchers.IO) {
+            val messages = JSONArray()
+                .put(
+                    JSONObject()
+                        .put("role", "system")
+                        .put("content", PromptBuilder.pageTextSystemPrompt(settings.targetLanguage, settings.styleInstruction)),
+                )
+                .put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("content", PromptBuilder.pageTextUserPrompt(blocks)),
+                )
+            val payload = JSONObject().put("model", settings.model).put("messages", messages)
+            val body = execute(jsonRequest(AiUrl.chatCompletionsUrl(settings.baseUrl), settings.apiKey, payload))
+            ResponseParser.parsePageTranslations(extractContent(body), blocks.size)
+        }
+
     private fun requestBuilder(url: String, apiKey: String): Request.Builder {
         val builder = Request.Builder().url(url)
         if (apiKey.isNotBlank()) builder.header("Authorization", "Bearer ${apiKey.trim()}")

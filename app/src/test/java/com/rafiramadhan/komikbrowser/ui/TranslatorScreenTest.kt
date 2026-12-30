@@ -59,6 +59,8 @@ class TranslatorScreenTest {
         ): List<TranslationBlock> = blocks
 
         override suspend fun testConnection(settings: AiSettings) = Unit
+        override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> =
+            emptyList()
     }
 
     private fun newController(gateway: FakeGateway): TranslatorController =

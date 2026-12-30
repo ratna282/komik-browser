@@ -65,6 +65,9 @@ class AiSettingsScreenTest {
             testedSettings = settings
             testError?.let { throw it }
         }
+
+        override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> =
+            emptyList()
     }
 
     private fun launch(): TranslatorController {
