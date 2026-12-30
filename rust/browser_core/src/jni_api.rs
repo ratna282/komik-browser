@@ -99,15 +99,13 @@ pub extern "system" fn Java_com_rafiramadhan_komikbrowser_vpn_NativeCore_startVp
     let handle = NEXT_VPN_HANDLE.fetch_add(1, Ordering::Relaxed);
     let cancel = CancellationToken::new();
     let child_cancel = cancel.clone();
-    let mode = config.mode;
-    let doh_url = config.doh_url;
     let join = runtime().spawn(async move {
-        match mode {
+        match config.mode {
             vpn::VpnMode::Dns => {
-                let _ = vpn::run_dns_tunnel(owned_fd, doh_url, child_cancel).await;
+                let _ = vpn::run_dns_tunnel(owned_fd, config.doh_url, child_cancel).await;
             }
             vpn::VpnMode::Full => {
-                let _ = vpn::run_dns_tunnel(owned_fd, doh_url, child_cancel).await;
+                let _ = vpn::run_full_tunnel(owned_fd, config, child_cancel).await;
             }
         }
     });

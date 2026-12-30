@@ -48,7 +48,13 @@ class BrowserVpnService : VpnService() {
             .setMtu(1500)
             .addAddress("10.111.222.1", 32)
             .addDnsServer("10.111.222.2")
-            .addRoute("10.111.222.2", 32)
+        if (config.mode == VpnMode.FULL) {
+            builder.addRoute("0.0.0.0", 0)
+            builder.addAddress("fd00:0:0:1::1", 64)
+            builder.addRoute("::", 0)
+        } else {
+            builder.addRoute("10.111.222.2", 32)
+        }
         val tun = builder.establish()
         if (tun == null) {
             stopSelf()

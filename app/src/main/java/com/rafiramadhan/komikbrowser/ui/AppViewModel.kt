@@ -13,7 +13,9 @@ import com.rafiramadhan.komikbrowser.browser.DownloadStore
 import com.rafiramadhan.komikbrowser.browser.HistoryEntry
 import com.rafiramadhan.komikbrowser.browser.HistoryStore
 import com.rafiramadhan.komikbrowser.browser.TabManager
+import com.rafiramadhan.komikbrowser.proxy.ProxyConfig
 import com.rafiramadhan.komikbrowser.proxy.ProxyStore
+import com.rafiramadhan.komikbrowser.proxy.ProxyTester
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.KeyValueStore
@@ -38,6 +40,8 @@ class AppViewModel(
     val historyStore = HistoryStore(store)
     val downloadStore = DownloadStore(store)
     val proxyStore = ProxyStore(store)
+    val proxyTester = ProxyTester()
+    val proxies = mutableStateListOf<ProxyConfig>().apply { addAll(proxyStore.all()) }
     val browserController = BrowserController(tabManager, historyStore, downloadStore)
     val history = mutableStateListOf<HistoryEntry>()
     val downloads = mutableStateListOf<DownloadEntry>()
@@ -67,6 +71,32 @@ class AppViewModel(
 
     fun onVpnConsentResult(granted: Boolean) {
         vpnManager?.onConsentResult(granted)
+    }
+
+    fun refreshProxies() {
+        proxies.clear()
+        proxies.addAll(proxyStore.all())
+    }
+
+    fun setProxyEnabled(enabled: Boolean) {
+        updateSettings(settings.copy(proxyEnabled = enabled))
+    }
+
+    fun setActiveProxy(id: String?) {
+        updateSettings(settings.copy(activeProxyId = id))
+    }
+
+    fun saveProxy(proxy: ProxyConfig) {
+        proxyStore.save(proxy)
+        refreshProxies()
+    }
+
+    fun deleteProxy(id: String) {
+        proxyStore.remove(id)
+        refreshProxies()
+        if (settings.activeProxyId == id) {
+            updateSettings(settings.copy(activeProxyId = null, proxyEnabled = false))
+        }
     }
 
     fun refreshHistory() {

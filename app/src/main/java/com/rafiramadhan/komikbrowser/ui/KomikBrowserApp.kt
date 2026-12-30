@@ -42,6 +42,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rafiramadhan.komikbrowser.ui.onboarding.UblockDnsOnboardingScreen
+import com.rafiramadhan.komikbrowser.ui.proxy.ProxyScreen
 import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.TranslatorScreen
 import com.rafiramadhan.komikbrowser.vpn.VpnResolution
@@ -69,7 +70,11 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val vpnConsentLauncher = rememberVpnConsentLauncher(viewModel.vpnManager)
+    val vpnConsentLauncher = rememberVpnConsentLauncher(viewModel.vpnManager) { granted ->
+        if (!granted) {
+            scope.launch { snackbarHostState.showSnackbar("Izin VPN diperlukan.") }
+        }
+    }
 
     fun requestVpnConsentIfNeeded(resolution: VpnResolution?) {
         if (resolution is VpnResolution.Start && viewModel.vpnManager?.hasPendingConsent() == true) {
@@ -79,6 +84,15 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
             } else {
                 viewModel.onVpnConsentResult(true)
             }
+        }
+    }
+
+    fun handleVpnResolution(resolution: VpnResolution?) {
+        when (resolution) {
+            is VpnResolution.Error -> scope.launch {
+                snackbarHostState.showSnackbar(resolution.message)
+            }
+            else -> requestVpnConsentIfNeeded(resolution)
         }
     }
 
@@ -144,12 +158,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         viewModel.updateSettings(
                             viewModel.settings.copy(dohUrl = url, adblockEnabled = enabled),
                         )
-                        val resolution = viewModel.syncVpn()
-                        if (resolution is VpnResolution.Error) {
-                            scope.launch { snackbarHostState.showSnackbar(resolution.message) }
-                        } else {
-                            requestVpnConsentIfNeeded(resolution)
-                        }
+                        handleVpnResolution(viewModel.syncVpn())
                     },
                     onOpenUrl = { url ->
                         runCatching {
@@ -157,6 +166,19 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         }
                     },
                     onBack = { route = null },
+                )
+            } else if (activeRoute == "proxy") {
+                ProxyScreen(
+                    proxies = viewModel.proxies,
+                    activeProxyId = viewModel.settings.activeProxyId,
+                    proxyEnabled = viewModel.settings.proxyEnabled,
+                    onSetActive = { id -> viewModel.setActiveProxy(id) },
+                    onToggleEnabled = { enabled -> viewModel.setProxyEnabled(enabled) },
+                    onSave = { proxy -> viewModel.saveProxy(proxy) },
+                    onDelete = { id -> viewModel.deleteProxy(id) },
+                    onBack = { route = null },
+                    onSyncVpn = { handleVpnResolution(viewModel.syncVpn()) },
+                    tester = viewModel.proxyTester,
                 )
             } else if (activeRoute != null) {
                 Column(Modifier.fillMaxSize()) {
