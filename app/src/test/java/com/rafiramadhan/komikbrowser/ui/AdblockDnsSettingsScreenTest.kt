@@ -102,6 +102,30 @@ class AdblockDnsSettingsScreenTest {
         assertTrue(storage.whitelist().isEmpty())
     }
 
+    @Test fun dnsPresetChipsFillUrlAndPersistOnSave() {
+        launch()
+        compose.onNodeWithTag("adblock-dns-google").assertExists()
+        compose.onNodeWithTag("adblock-dns-cloudflare").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("adblock-doh-url").assertExists()
+        compose.onNodeWithTag("adblock-save-use").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("https://cloudflare-dns.com/dns-query", storage.loadConfig().dohUrl)
+        assertTrue(storage.loadConfig().enabled)
+    }
+
+    @Test fun customDnsOptionClearsFieldForProfileUrl() {
+        launch()
+        compose.onNodeWithTag("adblock-dns-quad9").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("adblock-dns-custom").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("adblock-doh-url").performTextReplacement("https://my.ublockdns.com/profilku")
+        compose.onNodeWithTag("adblock-save").performClick()
+        compose.waitForIdle()
+        assertEquals("https://my.ublockdns.com/profilku", storage.loadConfig().dohUrl)
+    }
+
     @Test fun filterListUiIsRemoved() {
         launch()
         compose.onNodeWithTag("adblock-filters").assertDoesNotExist()

@@ -650,8 +650,10 @@ fun BrowserScreen(
 
             override fun onReceivedSslError(v: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
                 handler.cancel()
+                if (!isMainFrameSslError(error.url, requestedUrls[tabId])) return
+                val host = runCatching { java.net.URI(error.url).host }.getOrNull()
                 scope.launch {
-                    snackbarHostState?.showSnackbar("Koneksi tidak aman: sertifikat SSL tidak valid.")
+                    snackbarHostState?.showSnackbar(sslErrorMessage(host, error.primaryError))
                 }
             }
 
@@ -1110,6 +1112,21 @@ internal fun translatorCollectStillValid(
     currentUrl: String?,
 ): Boolean = capturedTabId != null && capturedUrl != null &&
     capturedTabId == currentTabId && capturedUrl == currentUrl
+
+internal fun isMainFrameSslError(errorUrl: String?, pageUrl: String?): Boolean {
+    val errorHost = errorUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: return false
+    val pageHost = pageUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: return false
+    return errorHost.equals(pageHost, ignoreCase = true)
+}
+
+internal fun sslErrorMessage(host: String?, primaryErrorCode: Int): String {
+    val base = if (host.isNullOrBlank()) {
+        "Koneksi tidak aman: sertifikat SSL tidak valid. Halaman dibatalkan."
+    } else {
+        "Koneksi tidak aman: sertifikat SSL tidak valid untuk $host. Halaman dibatalkan."
+    }
+    return if (primaryErrorCode > 0) "$base (kode $primaryErrorCode)" else base
+}
 
 internal fun canStartAutoTranslation(
     autoTranslate: Boolean,

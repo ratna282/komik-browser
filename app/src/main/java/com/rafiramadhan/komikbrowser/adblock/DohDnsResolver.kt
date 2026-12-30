@@ -12,7 +12,17 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.IOException
 import java.net.InetAddress
+import java.net.SocketTimeoutException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
+
+internal fun dohConnectionErrorMessage(error: Exception): String = when (error) {
+    is SSLException ->
+        "Sertifikat SSL server DNS tidak valid. Periksa tanggal dan jam perangkat."
+    is SocketTimeoutException ->
+        "Server DNS kehabisan waktu. Coba lagi sebentar."
+    else -> "Gagal menghubungi server DNS."
+}
 
 data class DohLookup(val blocked: Boolean, val addresses: List<String>, val ttlSeconds: Long)
 
@@ -98,7 +108,7 @@ class DohDnsResolver(
         } catch (e: AdblockException) {
             throw e
         } catch (e: IOException) {
-            throw AdblockException("Gagal menghubungi server DNS.")
+            throw AdblockException(dohConnectionErrorMessage(e))
         }
         return parseResponse(body)
     }

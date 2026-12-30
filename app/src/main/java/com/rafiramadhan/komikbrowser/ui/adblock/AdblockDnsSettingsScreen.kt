@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
+import com.rafiramadhan.komikbrowser.adblock.DohPresets
 
 @Composable
 fun AdblockDnsSettingsScreen(
@@ -58,6 +59,41 @@ fun AdblockDnsSettingsScreen(
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
+
+        Text("DNS langsung", style = MaterialTheme.typography.titleMedium)
+        val selectedPresetId = DohPresets.optionForUrl(dohUrl)?.id
+
+        @Composable
+        fun presetButton(option: DohPresets.Option, modifier: Modifier) {
+            DnsPresetButton(
+                label = option.label,
+                selected = selectedPresetId == option.id,
+                tag = "adblock-dns-${option.id}",
+                onClick = { dohUrl = option.url },
+                modifier = modifier,
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            presetButton(DohPresets.options[0], Modifier.weight(1f))
+            presetButton(DohPresets.options[1], Modifier.weight(1f))
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            presetButton(DohPresets.options[2], Modifier.weight(1f))
+            DnsPresetButton(
+                label = "Kustom",
+                selected = selectedPresetId == null,
+                tag = "adblock-dns-custom",
+                onClick = { dohUrl = "" },
+                modifier = Modifier.weight(1f),
+            )
+        }
 
         OutlinedTextField(
             value = dohUrl,
@@ -142,6 +178,22 @@ fun AdblockDnsSettingsScreen(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun DnsPresetButton(
+    label: String,
+    selected: Boolean,
+    tag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val buttonModifier = modifier.heightIn(min = 48.dp).testTag(tag)
+    if (selected) {
+        Button(onClick = onClick, modifier = buttonModifier) { Text(label) }
+    } else {
+        OutlinedButton(onClick = onClick, modifier = buttonModifier) { Text(label) }
     }
 }
 

@@ -178,6 +178,21 @@ class DohDnsResolverTest {
         assertNull(resolver.cached("tidak-ada.test"))
     }
 
+    @Test fun connectionErrorMessagesDistinguishSslAndTimeout() {
+        assertTrue(
+            dohConnectionErrorMessage(javax.net.ssl.SSLHandshakeException("bad cert"))
+                .contains("Sertifikat SSL"),
+        )
+        assertTrue(
+            dohConnectionErrorMessage(java.net.SocketTimeoutException("timeout"))
+                .contains("kehabisan waktu"),
+        )
+        assertEquals(
+            "Gagal menghubungi server DNS.",
+            dohConnectionErrorMessage(java.io.IOException("boom")),
+        )
+    }
+
     @Test fun cachedReturnsEntryUntilExpiryAndClearCacheEmpties() = runBlocking {
         val resolver = resolver()
         server.enqueue(MockResponse().setResponseCode(404))
