@@ -13,12 +13,17 @@ import com.rafiramadhan.komikbrowser.browser.DownloadStore
 import com.rafiramadhan.komikbrowser.browser.HistoryEntry
 import com.rafiramadhan.komikbrowser.browser.HistoryStore
 import com.rafiramadhan.komikbrowser.browser.TabManager
+import com.rafiramadhan.komikbrowser.proxy.ProxyStore
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.KeyValueStore
 import com.rafiramadhan.komikbrowser.translator.AiClient
 import com.rafiramadhan.komikbrowser.translator.AiGateway
+import com.rafiramadhan.komikbrowser.translator.ProtectedSocketFactory
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
+import com.rafiramadhan.komikbrowser.vpn.BrowserVpnService
+import com.rafiramadhan.komikbrowser.vpn.VpnManager
+import com.rafiramadhan.komikbrowser.vpn.VpnResolution
 import okhttp3.OkHttpClient
 import org.json.JSONArray
 
@@ -32,12 +37,20 @@ class AppViewModel(
     val tabManager = TabManager()
     val historyStore = HistoryStore(store)
     val downloadStore = DownloadStore(store)
+    val proxyStore = ProxyStore(store)
     val browserController = BrowserController(tabManager, historyStore, downloadStore)
     val history = mutableStateListOf<HistoryEntry>()
     val downloads = mutableStateListOf<DownloadEntry>()
-    val httpClient: OkHttpClient = OkHttpClient()
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .socketFactory(
+            ProtectedSocketFactory { socket ->
+                BrowserVpnService.activeService?.protect(socket) ?: false
+            },
+        )
+        .build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
+    val vpnManager: VpnManager? = appContext?.let { VpnManager(it) }
 
     fun start() {
         browserController.start(restoredTabs())
@@ -48,6 +61,12 @@ class AppViewModel(
     fun updateSettings(next: BrowserSettings) {
         settings = next
         settingsStore.save(next)
+    }
+
+    fun syncVpn(): VpnResolution? = vpnManager?.sync(settings, proxyStore.all())
+
+    fun onVpnConsentResult(granted: Boolean) {
+        vpnManager?.onConsentResult(granted)
     }
 
     fun refreshHistory() {
