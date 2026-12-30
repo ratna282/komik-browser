@@ -1,4 +1,5 @@
-use browser_core::doh::{build_a_query, post_query, validate, DohError};
+use browser_core::doh::{build_a_query, client_for, known_bootstrap_ip, post_query, validate, DohError};
+use std::net::IpAddr;
 use hickory_proto::op::{Message, MessageType, OpCode, Query, ResponseCode};
 use hickory_proto::rr::{Name, RecordType};
 use std::time::Duration;
@@ -83,6 +84,31 @@ async fn post_query_non_200_is_error() {
     .unwrap_err();
 
     assert!(matches!(err, DohError::Http(_)));
+}
+
+#[test]
+fn known_bootstrap_ip_covers_direct_dns_providers() {
+    assert_eq!(
+        known_bootstrap_ip("dns.google"),
+        Some(IpAddr::from([8, 8, 8, 8]))
+    );
+    assert_eq!(
+        known_bootstrap_ip("cloudflare-dns.com"),
+        Some(IpAddr::from([1, 1, 1, 1]))
+    );
+    assert_eq!(
+        known_bootstrap_ip("dns.quad9.net"),
+        Some(IpAddr::from([9, 9, 9, 9]))
+    );
+    assert_eq!(known_bootstrap_ip("my.ublockdns.com"), None);
+}
+
+#[tokio::test]
+async fn client_for_builds_for_known_provider() {
+    let client = client_for("https://dns.google/dns-query", Duration::from_secs(2))
+        .await
+        .unwrap();
+    let _ = client;
 }
 
 #[tokio::test]

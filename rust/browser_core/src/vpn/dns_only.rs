@@ -62,9 +62,8 @@ mod platform {
             unsafe { AsyncFd::register_with_interest(fd, Interest::READABLE | Interest::WRITABLE) }
                 .map_err(|e| VpnError::Io(e.to_string()))?,
         );
-        let client = reqwest::Client::builder()
-            .timeout(Duration::from_secs(8))
-            .build()
+        let client = doh::client_for(&doh_url, Duration::from_secs(8))
+            .await
             .map_err(|e| VpnError::Io(e.to_string()))?;
         let mut buf = vec![0u8; 32767];
         loop {
