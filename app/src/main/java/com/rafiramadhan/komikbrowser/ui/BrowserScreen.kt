@@ -161,6 +161,10 @@ fun BrowserScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var showPageTranslator by rememberSaveable { mutableStateOf(false) }
     var translatorCollapsed by rememberSaveable { mutableStateOf(false) }
+    var translationOriginTabId by remember { mutableStateOf<String?>(null) }
+    var pendingAutoRecollect by remember { mutableStateOf(false) }
+    var lastNavTabId by remember { mutableStateOf<String?>(null) }
+    var lastNavUrl by remember { mutableStateOf<String?>(null) }
     var omniboxFocused by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
     var findState by remember { mutableStateOf(FindInPageState()) }
@@ -243,16 +247,6 @@ fun BrowserScreen(
         if (!showPageTranslator) return
         showPageTranslator = false
         translatorCollapsed = false
-    }
-
-    LaunchedEffect(activeTab?.id, activeTab?.url, activeTab?.content) {
-        val tab = activeTab
-        address = if (tab?.content != null) tab.title else tab?.url.orEmpty()
-        if (showPageTranslator) {
-            showPageTranslator = false
-        }
-        translatorCollapsed = false
-        pageTranslator.openPanel()
     }
 
     LaunchedEffect(state.tabs.map { it.id }) {
@@ -401,6 +395,7 @@ fun BrowserScreen(
     }
 
     fun collectForMode(mode: PageTranslationMode, onCollected: () -> Unit = {}) {
+        translationOriginTabId = activeTab?.id
         when (mode) {
             PageTranslationMode.TEXT -> collectPageText(onCollected)
             PageTranslationMode.IMAGE -> collectPageImages(onCollected)
@@ -459,6 +454,56 @@ fun BrowserScreen(
         startTranslationForCurrentMode()
     }
 
+    fun tryAutoRecollect(capturedTabId: String?, capturedUrl: String?) {
+        if (!pendingAutoRecollect) return
+        val tab = activeTab ?: return
+        if (tab.id != capturedTabId) return
+        if (capturedUrl != null && tab.url != capturedUrl && tab.content == null) return
+        if (!pageTranslator.state.value.autoTranslate) {
+            pendingAutoRecollect = false
+            return
+        }
+        pendingAutoRecollect = false
+        translationOriginTabId = tab.id
+        collectForMode(pageTranslator.state.value.mode) { maybeStartAutoTranslation() }
+    }
+
+    LaunchedEffect(activeTab?.id, activeTab?.url, activeTab?.content) {
+        val tab = activeTab
+        address = if (tab?.content != null) tab.title else tab?.url.orEmpty()
+        val shouldReset = shouldResetTranslationForNavigation(
+            previousTabId = lastNavTabId,
+            previousUrl = lastNavUrl,
+            currentTabId = tab?.id,
+            currentUrl = tab?.url,
+            originTabId = translationOriginTabId,
+        )
+        lastNavTabId = tab?.id
+        lastNavUrl = tab?.url
+        if (shouldReset) {
+            val prevMode = pageTranslator.state.value.mode
+            val prevVisibleOnly = pageTranslator.state.value.visibleOnly
+            val wasAuto = pageTranslator.state.value.autoTranslate
+            pageTranslator.openPanel()
+            pageTranslator.setMode(prevMode)
+            pageTranslator.setVisibleOnly(prevVisibleOnly)
+            if (wasAuto) {
+                pendingAutoRecollect = true
+                val capturedTabId = tab?.id
+                val capturedUrl = tab?.url
+                scope.launch {
+                    kotlinx.coroutines.delay(900)
+                    tryAutoRecollect(capturedTabId, capturedUrl)
+                }
+            } else {
+                if (showPageTranslator) {
+                    showPageTranslator = false
+                }
+                translatorCollapsed = false
+            }
+        }
+    }
+
     fun openPageTranslator() {
         menuOpen = false
         pageTranslator.openPanel()
@@ -501,7 +546,9 @@ fun BrowserScreen(
 
     LaunchedEffect(pageState.translations, pageState.applied, activeTab?.id) {
         val translations = pageState.translations
-        if (translations != null && !pageState.applied) {
+        if (translations != null && !pageState.applied &&
+            canApplyTranslationsOnTab(activeTab?.id, translationOriginTabId)
+        ) {
             val filled = MutableList<String?>(pageState.textBlocks.size) { null }
             translations.forEach { item ->
                 if (item.index in filled.indices) filled[item.index] = item.translated
@@ -513,6 +560,7 @@ fun BrowserScreen(
 
     val doneImageItems = pageState.imageItems.filter { it.status == ImageItemStatus.DONE }
     LaunchedEffect(pageState.imageItems, activeTab?.id) {
+        if (!canApplyTranslationsOnTab(activeTab?.id, translationOriginTabId)) return@LaunchedEffect
         val overlays = doneImageItems.map { item ->
             PageImageOverlay(item.image.src, item.blocks, item.index)
         }
@@ -707,6 +755,7 @@ fun BrowserScreen(
 
             override fun onPageFinished(v: WebView, url: String) {
                 requestedUrls[tabId] = url
+                tryAutoRecollect(tabId, url)
                 controller.onPageFinished(tabId, url, v.title)
                 controller.updateNavigationState(tabId, v.canGoBack(), v.canGoForward())
                 val savedScroll = controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.scrollY ?: 0
@@ -1213,6 +1262,22 @@ internal fun sslErrorMessage(host: String?, primaryErrorCode: Int): String {
     }
     return if (primaryErrorCode > 0) "$base (kode $primaryErrorCode)" else base
 }
+
+internal fun shouldResetTranslationForNavigation(
+    previousTabId: String?,
+    previousUrl: String?,
+    currentTabId: String?,
+    currentUrl: String?,
+    originTabId: String?,
+): Boolean {
+    if (previousTabId == null || previousUrl == null) return false
+    if (currentTabId == null || currentTabId != previousTabId) return false
+    if (currentUrl == previousUrl) return false
+    return originTabId == null || currentTabId == originTabId
+}
+
+internal fun canApplyTranslationsOnTab(activeTabId: String?, originTabId: String?): Boolean =
+    originTabId == null || activeTabId == originTabId
 
 internal fun canStartAutoTranslation(
     autoTranslate: Boolean,
