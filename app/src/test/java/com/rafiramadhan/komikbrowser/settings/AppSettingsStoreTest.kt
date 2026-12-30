@@ -37,6 +37,7 @@ class AppSettingsStoreTest {
             adblockEnabled = true,
             activeProxyId = "p1",
             proxyEnabled = true,
+            autoTranslatePages = true,
         )
 
         store.save(settings)

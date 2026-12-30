@@ -37,7 +37,12 @@ class PageTranslationController(
 
     fun openPanel() {
         invalidatePending()
-        _state.value = PageTranslationState()
+        _state.value = PageTranslationState(autoTranslate = settingsStore.load().autoTranslatePages)
+    }
+
+    fun setAutoTranslate(on: Boolean) {
+        settingsStore.save(settingsStore.load().copy(autoTranslatePages = on))
+        _state.update { it.copy(autoTranslate = on) }
     }
 
     fun setMode(mode: PageTranslationMode) {

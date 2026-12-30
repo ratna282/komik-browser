@@ -416,6 +416,27 @@ class PageTranslationControllerTest {
         assertEquals(2, second.state.value.translations!!.size)
     }
 
+    @Test fun autoTranslateDefaultsFromSettingsAndPersistsOnToggle() = runTest {
+        settingsStore.save(BrowserSettings())
+        val controller = newController()
+        assertFalse(controller.state.value.autoTranslate)
+        controller.setAutoTranslate(true)
+        assertTrue(controller.state.value.autoTranslate)
+        assertTrue(settingsStore.load().autoTranslatePages)
+        controller.setAutoTranslate(false)
+        assertFalse(settingsStore.load().autoTranslatePages)
+        settingsStore.save(BrowserSettings())
+    }
+
+    @Test fun openPanelPreservesPersistedAutoTranslate() = runTest {
+        settingsStore.save(BrowserSettings(autoTranslatePages = true))
+        val controller = newController()
+        controller.openPanel()
+        assertTrue(controller.state.value.autoTranslate)
+        assertEquals(PageTranslationMode.TEXT, controller.state.value.mode)
+        settingsStore.save(BrowserSettings())
+    }
+
     @Test fun plainTextReaderThemeAndZoomState() = runTest {
         val controller = newController()
         assertFalse(controller.state.value.isPlainText)

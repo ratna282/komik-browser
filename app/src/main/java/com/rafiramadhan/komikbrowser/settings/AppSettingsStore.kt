@@ -19,6 +19,7 @@ data class BrowserSettings(
     val proxyEnabled: Boolean = false,
     val desktopMode: Boolean = false,
     val autoHideToolbar: Boolean = true,
+    val autoTranslatePages: Boolean = false,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -48,6 +49,7 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("proxyEnabled", settings.proxyEnabled)
         .put("desktopMode", settings.desktopMode)
         .put("autoHideToolbar", settings.autoHideToolbar)
+        .put("autoTranslatePages", settings.autoTranslatePages)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -74,6 +76,7 @@ class AppSettingsStore(private val store: KeyValueStore) {
             proxyEnabled = json.optBoolean("proxyEnabled", defaults.proxyEnabled),
             desktopMode = json.optBoolean("desktopMode", defaults.desktopMode),
             autoHideToolbar = json.optBoolean("autoHideToolbar", defaults.autoHideToolbar),
+            autoTranslatePages = json.optBoolean("autoTranslatePages", defaults.autoTranslatePages),
         )
     }
 
