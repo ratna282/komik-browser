@@ -403,6 +403,27 @@ class PageImageBatchTest {
         assertNull(state.error)
     }
 
+    @Test fun textAndImageBatchRunConcurrentlyInAllMode() = runTest {
+        gateway.pageResult = listOf("Hello")
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            ImageTextResult(true, blocksFor("all"))
+        })
+        controller.setMode(PageTranslationMode.ALL)
+        controller.onTextBlocks(listOf("Halo"))
+        controller.onImages(listOf(image(0)))
+
+        controller.translateText()
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals("Hello", state.translations!!.single().translated)
+        assertEquals(ImageItemStatus.DONE, state.imageItems.single().status)
+        assertEquals(1, state.imageProgressDone)
+        assertFalse(state.isLoading)
+        assertFalse(state.imageBatchRunning)
+    }
+
     @Test fun openPanelCancelsRunningBatch() = runTest {
         val gate = CompletableDeferred<Unit>()
         val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->

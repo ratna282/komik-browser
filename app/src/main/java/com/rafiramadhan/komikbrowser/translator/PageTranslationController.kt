@@ -26,13 +26,26 @@ class PageTranslationController(
     private val _state = MutableStateFlow(PageTranslationState())
     val state: StateFlow<PageTranslationState> = _state.asStateFlow()
 
-    private var requestVersion = 0
-    private var activeJob: Job? = null
+    private var textVersion = 0
+    private var imageVersion = 0
+    private var textJob: Job? = null
+    private var imageJob: Job? = null
+
+    private fun invalidateText() {
+        textVersion++
+        textJob?.cancel()
+        textJob = null
+    }
+
+    private fun invalidateImage() {
+        imageVersion++
+        imageJob?.cancel()
+        imageJob = null
+    }
 
     private fun invalidatePending() {
-        requestVersion++
-        activeJob?.cancel()
-        activeJob = null
+        invalidateText()
+        invalidateImage()
     }
 
     fun openPanel() {
@@ -65,7 +78,7 @@ class PageTranslationController(
     }
 
     fun onTextBlocks(blocks: List<String>, plainText: Boolean = false) {
-        invalidatePending()
+        invalidateText()
         _state.update {
             it.copy(
                 textBlocks = blocks,
@@ -96,13 +109,13 @@ class PageTranslationController(
     }
 
     fun translateText() {
-        invalidatePending()
+        invalidateText()
         val blocks = _state.value.textBlocks
         if (blocks.isEmpty()) {
             _state.update { it.copy(error = "Tidak ada teks di halaman.", isLoading = false) }
             return
         }
-        val version = requestVersion
+        val version = textVersion
         val ai = settingsStore.load().ai
         val cached = linkedMapOf<Int, String>()
         val missing = mutableListOf<Int>()
@@ -136,13 +149,13 @@ class PageTranslationController(
                 progressTotal = chunks.size,
             )
         }
-        activeJob = scope.launch {
+        textJob = scope.launch {
             val accumulated = linkedMapOf<Int, String>()
             accumulated.putAll(cached)
             try {
                 chunks.forEachIndexed { chunkIndex, chunk ->
                     val result = gateway.translatePageText(ai, chunk.blocks)
-                    if (version != requestVersion) return@launch
+                    if (version != textVersion) return@launch
                     result.forEachIndexed { localIndex, translated ->
                         val text = translated?.trim()
                         val originalIndex = chunk.indices.getOrNull(localIndex)
@@ -164,7 +177,7 @@ class PageTranslationController(
                         )
                     }
                 }
-                if (version != requestVersion) return@launch
+                if (version != textVersion) return@launch
                 if (accumulated.isEmpty()) {
                     _state.update {
                         it.copy(error = "Tidak ada teks yang diterjemahkan.", translations = null)
@@ -175,16 +188,16 @@ class PageTranslationController(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiException) {
-                if (version == requestVersion) {
+                if (version == textVersion) {
                     _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
                 }
             } catch (e: Exception) {
-                if (version == requestVersion) {
+                if (version == textVersion) {
                     _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
                 }
             } finally {
-                if (version == requestVersion) {
-                    activeJob = null
+                if (version == textVersion) {
+                    textJob = null
                     _state.update { it.copy(isLoading = false) }
                 }
             }
@@ -223,7 +236,7 @@ class PageTranslationController(
     }
 
     fun onImages(images: List<PageImage>) {
-        invalidatePending()
+        invalidateImage()
         _state.update {
             it.copy(
                 images = images,
@@ -258,7 +271,7 @@ class PageTranslationController(
     ) = startImageBatch(onlyVisible = false, referer = referer, userAgent = userAgent, cookie = cookie)
 
     fun cancelImageBatch() {
-        invalidatePending()
+        invalidateImage()
         _state.update { state ->
             state.copy(
                 imageBatchRunning = false,
@@ -279,7 +292,7 @@ class PageTranslationController(
         userAgent: String?,
         cookie: String?,
     ) {
-        invalidatePending()
+        invalidateImage()
         val current = _state.value
         val targets = current.images.indices.filter { !onlyVisible || current.images[it].visible }
         if (targets.isEmpty()) {
@@ -302,7 +315,7 @@ class PageTranslationController(
                 current.imageItems.firstOrNull { it.index == index } ?: PageImageItem(index, image)
             }
         }
-        val version = requestVersion
+        val version = imageVersion
         _state.update {
             it.copy(
                 imageItems = items,
@@ -313,12 +326,12 @@ class PageTranslationController(
                 error = null,
             )
         }
-        activeJob = scope.launch {
+        imageJob = scope.launch {
             var done = 0
             var failed = 0
             try {
                 for (index in targets) {
-                    if (version != requestVersion) return@launch
+                    if (version != imageVersion) return@launch
                     val image = current.images.getOrNull(index) ?: continue
                     updateImageItem(version, index) {
                         it.copy(status = ImageItemStatus.TRANSLATING, blocks = emptyList(), error = null)
@@ -326,7 +339,7 @@ class PageTranslationController(
                     val outcome = withTimeoutOrNull(imageTimeoutMs) {
                         processImage(version, index, image, referer, userAgent, cookie)
                     }
-                    if (version != requestVersion) return@launch
+                    if (version != imageVersion) return@launch
                     done++
                     if (outcome == null) {
                         failed++
@@ -342,7 +355,7 @@ class PageTranslationController(
                     val doneSnapshot = done
                     val failedSnapshot = failed
                     _state.update {
-                        if (version != requestVersion) {
+                        if (version != imageVersion) {
                             it
                         } else {
                             it.copy(
@@ -355,8 +368,8 @@ class PageTranslationController(
             } catch (e: CancellationException) {
                 throw e
             } finally {
-                if (version == requestVersion) {
-                    activeJob = null
+                if (version == imageVersion) {
+                    imageJob = null
                     _state.update { it.copy(imageBatchRunning = false) }
                 }
             }
@@ -364,7 +377,7 @@ class PageTranslationController(
     }
 
     private fun updateImageItem(version: Int, index: Int, transform: (PageImageItem) -> PageImageItem) {
-        if (version != requestVersion) return
+        if (version != imageVersion) return
         _state.update { state ->
             state.copy(imageItems = state.imageItems.map { if (it.index == index) transform(it) else it })
         }
@@ -399,7 +412,7 @@ class PageTranslationController(
             }
             val merged = mutableListOf<TranslationBlock>()
             slices.forEach { slice ->
-                if (version != requestVersion) return PageImageItem(index, image)
+                if (version != imageVersion) return PageImageItem(index, image)
                 val cropped = ImageSlicer.crop(bitmap, slice)
                 val sliceBytes = compressJpeg(cropped)
                 val sliceKey = cache?.imageKey(sliceBytes)
@@ -447,8 +460,8 @@ class PageTranslationController(
         userAgent: String? = null,
         cookie: String? = null,
     ) {
-        invalidatePending()
-        val version = requestVersion
+        invalidateImage()
+        val version = imageVersion
         _state.update {
             it.copy(
                 selectedImage = image,
@@ -458,27 +471,27 @@ class PageTranslationController(
                 error = null,
             )
         }
-        activeJob = scope.launch {
+        imageJob = scope.launch {
             try {
                 val ai = settingsStore.load().ai
                 val loaded = imageLoader.load(image.src, referer, userAgent, cookie)
-                if (version != requestVersion) return@launch
+                if (version != imageVersion) return@launch
                 val blocks = gateway.translateImage(ai, loaded.bytes, loaded.mimeType, image.width, image.height)
-                if (version != requestVersion) return@launch
+                if (version != imageVersion) return@launch
                 _state.update { it.copy(imageResult = blocks, selectedImageBytes = loaded) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiException) {
-                if (version == requestVersion) {
+                if (version == imageVersion) {
                     _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
                 }
             } catch (e: Exception) {
-                if (version == requestVersion) {
+                if (version == imageVersion) {
                     _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
                 }
             } finally {
-                if (version == requestVersion) {
-                    activeJob = null
+                if (version == imageVersion) {
+                    imageJob = null
                     _state.update { it.copy(isLoading = false) }
                 }
             }
