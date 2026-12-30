@@ -1,6 +1,6 @@
 # Terjemahan Otomatis In-Place (Panel Ringkas) Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** Switch “Otomatis” di panel terjemahan + satu tombol Terjemahkan yang hasilnya langsung terlihat di teks/gambar halaman web; panel menciut jadi bar status, dan semua blok teks halaman ikut diterjemahkan (paging), bukan berhenti di 80 blok.
 
@@ -46,7 +46,7 @@
   - `PageTranslationController.setAutoTranslate(on: Boolean)` — update state + persist via `settingsStore.save(settingsStore.load().copy(autoTranslatePages = on))`; tidak membatalkan pekerjaan yang sedang berjalan.
   - `openPanel()` mempertahankan flag: state baru = `PageTranslationState(autoTranslate = settingsStore.load().autoTranslatePages)`.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Di `AppSettingsStoreTest`: tambah(field ke `roundTripsAllFields` atau test baru) settings dengan `autoTranslatePages = true` round-trip sama persis; dan JSON tanpa key tersebut → `autoTranslatePages == false`.
 
@@ -72,22 +72,22 @@ Di `PageTranslationControllerTest`:
 ```
 Catatan: `settingsStore` di test class adalah instance bersama — reset ke default di awal test bila perlu agar tidak bocor antar-test.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "*AppSettingsStoreTest" --tests "*PageTranslationControllerTest" --console=plain`
 Expected: FAIL — `autoTranslatePages`/`autoTranslate`/`setAutoTranslate` belum ada.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 - `BrowserSettings`: tambah `val autoTranslatePages: Boolean = false`; encode `.put("autoTranslatePages", autoTranslatePages)`; decode `autoTranslatePages = json.optBoolean("autoTranslatePages", defaults.autoTranslatePages)`.
 - `PageTranslationState`: tambah `val autoTranslate: Boolean = false`.
 - Controller: tambah `setAutoTranslate(on)` seperti Interfaces; ubah `openPanel()` memakai flag dari settings.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run sama seperti Step 2. Expected: PASS (termasuk test lama `openPanel*`).
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add app/src/main/java/com/rafiramadhan/komikbrowser/settings/AppSettingsStore.kt app/src/main/java/com/rafiramadhan/komikbrowser/translator/TranslationModels.kt app/src/main/java/com/rafiramadhan/komikbrowser/translator/PageTranslationController.kt app/src/test/java/com/rafiramadhan/komikbrowser/settings/AppSettingsStoreTest.kt app/src/test/java/com/rafiramadhan/komikbrowser/translator/PageTranslationControllerTest.kt
@@ -108,7 +108,7 @@ git commit -m "add persistent auto-translate flag to page translator"
   - `onImages(...)`, `startImageBatch(...)`, `selectImage(...)`, `cancelImageBatch()` → hanya gambar.
   - `startImageBatch` dan `translateText` tidak lagi membatalkan satu sama lain; mode Semua boleh berjalan bersamaan.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 Di `PageImageBatchTest` (atau `PageTranslationControllerTest`):
 ```kotlin
@@ -135,20 +135,20 @@ Di `PageImageBatchTest` (atau `PageTranslationControllerTest`):
 ```
 (Gunakan helper/fake yang sudah ada di file masing-masing; sesuaikan nama helper mengikuti file.)
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "*PageTranslationControllerTest" --tests "*PageImageBatchTest" --console=plain`
 Expected: FAIL — salah satu hasil hilang karena job saling membatalkan (`advanceUntilIdle` menyelesaikan yang terakhir saja).
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Refactor `PageTranslationController`: ganti `activeJob`/`requestVersion` tunggal dengan pasangan teks/gambar; semua penjaga `version != requestVersion` di jalur teks memakai versi teks, di jalur gambar memakai versi gambar. `finally` tiap job hanya membersihkan jobnya sendiri. Perilaku cancel/reset pada `restore()`, `setMode()`, `cancelImageBatch()` tetap sama persis dari luar.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run sama seperti Step 2. Expected: PASS semua, termasuk test lama `restoreCancelsInFlightTranslation`, `modeChangeCancelsInFlightTranslation`, `cancelImageBatchStopsProcessingAndResetsTranslatingItem`, `openPanelCancelsRunningBatch`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add app/src/main/java/com/rafiramadhan/komikbrowser/translator/PageTranslationController.kt app/src/test/java/com/rafiramadhan/komikbrowser/translator/PageTranslationControllerTest.kt app/src/test/java/com/rafiramadhan/komikbrowser/translator/PageImageBatchTest.kt
@@ -171,7 +171,7 @@ git commit -m "run page text and image translation jobs independently"
   - Batas per panggilan tetap 80 blok dan total 8.000 karakter **per panggilan**; panggilan berikut melanjutkan sisanya.
   - Return tetap `JSON.stringify(texts)` (array 0–80 string; kosong = selesai).
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 Tambah di `PageScriptsTest`:
 ```kotlin
@@ -189,20 +189,20 @@ Tambah di `PageScriptsTest`:
 ```
 Sesuaikan token persis dengan implementasi JS yang ditulis di Step 3 bila detail kutip berbeda, tetapi assertion wajib menutupi: selector baru, skip bertanda, skip overlay/reader, cabang reset.
 
-- [ ] **Step 2: Run test to verify it fails**
+- [x] **Step 2: Run test to verify it fails**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "*PageScriptsTest" --console=plain`
 Expected: FAIL — `collectTextScript(reset)` belum ada / token paging belum ada.
 
-- [ ] **Step 3: Implement**
+- [x] **Step 3: Implement**
 
 Ubah `collectTextScript` sesuai Interfaces. Jaga token lama yang diuji test existing (`data-kb-tr`, `__kbTrOriginal`, `JSON.stringify`, `innerHTML` pada jalur reset) agar test lama tetap hijau. Pastikan panggilan `reset=false` **tidak** menyentuh `__kbTrOriginal` dan tidak membuka segel elemen bertanda.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run sama seperti Step 2. Expected: PASS semua `PageScriptsTest`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add app/src/main/java/com/rafiramadhan/komikbrowser/translator/PageScripts.kt app/src/test/java/com/rafiramadhan/komikbrowser/translator/PageScriptsTest.kt
@@ -233,24 +233,24 @@ git commit -m "page through all text blocks instead of stopping at eighty"
   - `LaunchedEffect` teks: hapus syarat `showPageTranslator`; syarat tersisa `translations != null && !applied`.
   - Callback lama `onTranslateImageVisible`/`onTranslateAllImages`/`onSelectImage` dihapus dari pemanggilan panel (digantikan `onTranslatePrimary`); `onCancelImageBatch` dan `onToggleVisibleOnly` tetap.
 
-- [ ] **Step 1: Write/adjust tests**
+- [x] **Step 1: Write/adjust tests**
 
 Jalankan dulu test existing untuk melihat ekspektasi yang sudah ada:
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "*BrowserUiTest" --tests "*AppRoutesTest" --console=plain`
 Expected (sebelum perubahan): PASS — ini baseline. Tidak ada test baru yang wajib di level ini (WebView tidak bisa diunit-test); pastikan tidak ada assertion existing yang bergantung pada pembatalan saat panel ditutup — bila ada, catat dan sesuaikan di Step 3 dengan mengubah ekspektasinya secara eksplisit.
 
-- [ ] **Step 2: Implement wiring**
+- [x] **Step 2: Implement wiring**
 
 Terapkan semua poin Interfaces. Perhatikan: `collectForMode` ALL harus berurutan (callback bersarang), bukan paralel, agar `onCollected` hanya terpanggil sekali setelah keduanya selesai. Cookie dibaca dari URL tab aktif, sama seperti callback lama.
 
-- [ ] **Step 3: Run tests + compile**
+- [x] **Step 3: Run tests + compile**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "*BrowserUiTest" --tests "*AppRoutesTest" --console=plain` dan `.\gradlew.bat :app:compileDebugKotlin --console=plain`
 Expected: PASS / BUILD SUCCESSFUL (panel belum diubah di task ini, jadi langkah ini hanya menyentuh pemanggilan callback — bila signature panel di Task 5 belum dikerjakan, task ini **harus** dikerjakan bersamaan dengan Task 5 atau panel diberi parameter default agar compile tetap hijau. Urutan eksekusi: kerjakan Task 5 sebelum Task 4, atau gabungkan.)
 
 Disarankan urutan: **Task 5 lebih dulu**, lalu Task 4.
 
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add app/src/main/java/com/rafiramadhan/komikbrowser/ui/BrowserScreen.kt
@@ -280,7 +280,7 @@ git commit -m "wire auto inline translation in browser screen"
     - Tombol `page-translator-restore` tampil bila `translations != null` **atau** ada item gambar `DONE` (perubahan dari syarat `applied` sebelumnya).
   - Dihapus dari panel: `ComicOverlay` preview, `produceState` decode preview, `imageItemSuffix`, daftar `page-translator-result`/`page-translator-image-result`.
 
-- [ ] **Step 1: Write the failing tests (tulis ulang test yang berubah)**
+- [x] **Step 1: Write the failing tests (tulis ulang test yang berubah)**
 
 Di `PageTranslatorPanelTest`:
 - Tulis ulang `textModeTranslatesShowsPairsAndRestoreButtonAfterApplied` menjadi: setelah klik `page-translator-translate`, `page-translator-result` **tidak** ada (`assertDoesNotExist()`), `page-translator-translate` tetap ada di mode terurai, dan `page-translator-restore` muncul setelah `controller.markApplied()`; klik restore memanggil callback.
@@ -313,20 +313,20 @@ Di `PageTranslatorPanelTest`:
 - `allModeShowsTextAndImageSections`: perbarui assertion — tombol utama ada, toggle gambar ada, **tidak** ada `page-translator-image-translate-all`. `plainTextShowsReaderChipsThemesAndZoomControls` tidak berubah kecuali helper `showPanel` mengikuti signature baru.
 - Perbarui helper `showPanel` dan semua call-site test dengan parameter baru (`onTranslatePrimary`, `onAutoToggleChange`, `collapsed`, `onToggleCollapsed`); hapus pemakaian `onSelectImage`/`onTranslateImageVisible`/`onTranslateAllImages` di test.
 
-- [ ] **Step 2: Run tests to verify they fail**
+- [x] **Step 2: Run tests to verify they fail**
 
 Run: `.\gradlew.bat :app:testDebugUnitTest --tests "*PageTranslatorPanelTest" --console=plain`
 Expected: FAIL — parameter/tag baru belum ada, tag lama masih ada.
 
-- [ ] **Step 3: Implement panel**
+- [x] **Step 3: Implement panel**
 
 Terapkan Interfaces. Pertahankan semua tag yang tidak disebut berubah. Panel terurai tetap `heightIn(max = 460.dp)` + scroll; mini-bar satu baris ringkas (boleh wrap untuk error). Pastikan tidak ada sisa import `ComicOverlay`/`produceState` yang tak terpakai.
 
-- [ ] **Step 4: Run tests to verify they pass**
+- [x] **Step 4: Run tests to verify they pass**
 
 Run sama seperti Step 2. Expected: PASS semua `PageTranslatorPanelTest`.
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add app/src/main/java/com/rafiramadhan/komikbrowser/ui/translator/PageTranslatorPanel.kt app/src/test/java/com/rafiramadhan/komikbrowser/ui/PageTranslatorPanelTest.kt
@@ -343,7 +343,7 @@ git commit -m "make translator panel compact with auto switch and mini bar"
 **Interfaces:**
 - Consumes: Task 1–5 selesai.
 
-- [ ] **Step 1: Jalankan suite penuh**
+- [x] **Step 1: Jalankan suite penuh**
 
 ```powershell
 Set-Location "$env:USERPROFILE\ApkProjects\komik-browser"
@@ -351,11 +351,11 @@ Set-Location "$env:USERPROFILE\ApkProjects\komik-browser"
 ```
 (background bila >2 menit). Expected: `BUILD SUCCESSFUL`, semua test hijau. `cargo test` hanya bila cargo tersedia; bila tidak, catat sebagai belum terverifikasi (jangan klaim hijau).
 
-- [ ] **Step 2: Update README + ledger**
+- [x] **Step 2: Update README + ledger**
 
 README bagian terjemahan halaman: jelaskan switch Otomatis, satu tombol Terjemahkan, hasil langsung di halaman, panel menciut jadi bar status, semua blok teks diterjemahkan (paging). Ledger: satu baris Task 10-lanjutan/auto-inline dengan daftar test yang PASS dan nomor commit terakhir.
 
-- [ ] **Step 3: Commit penutup**
+- [x] **Step 3: Commit penutup**
 
 ```bash
 git add README.md .superpowers/sdd/2026-12-31-komik-browser-v23/progress.md
@@ -363,7 +363,7 @@ git commit -m "docs: document automatic inline page translation"
 Remove-Item build-test.log -ErrorAction SilentlyContinue
 ```
 
-- [ ] **Step 4: Push**
+- [x] **Step 4: Push**
 
 ```bash
 git push -u origin feature/android-browser-komik
