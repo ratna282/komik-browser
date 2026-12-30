@@ -1,0 +1,600 @@
+PENJELASAN DESAIN TAMPILAN APLIKASI KOMIK BROWSER
+Komik Browser (Android) — berdasarkan kode UI yang berjalan saat ini
+Cakupan: tema, kerangka aplikasi, tab, toolbar, menu, panel, dialog,
+halaman-halaman (Beranda, Unduhan, Riwayat, Pengaturan, Penerjemah,
+Adblock/DNS, Proxy, Bookmark, Pengaturan Browser), dan elemen kecil lain.
+
+======================================================================  1. PRINSIP & TEMA VISUAL
+======================================================================
+
+- Toolkit  : Jetpack Compose + Material 3 (MaterialTheme).
+- Tema     : mengikuti sistem (terang/gelap otomatis via isSystemInDarkTheme).
+- Warna terang:
+    primary    #4338CA (indigo), background #FAFAFA, surface #FFFFFF,
+    onSurface/onBackground #18181B, outline #E4E4E7, error #DC2626.
+- Warna gelap:
+    primary    #818CF8, background #0B0B0F, surface #17171C,
+    onSurface/onBackground #FAFAFA, outline #2A2A33, error #F87171.
+- Tipografi: Typography() bawaan Material 3 (tanpa font kustom).
+- Bentuk   : shapes.medium = sudut 12dp (kotak input, chip tab),
+             shapes.large = sudut 20dp.
+- Layar    : edge-to-edge (enableEdgeToEdge di MainActivity); konten
+             utama memakai WindowInsets.safeDrawing agar tidak tertutup
+             status bar / navigation bar / keyboard.
+- Bahasa   : seluruh label dan pesan error dalam Bahasa Indonesia;
+             singkatan teknis yang tetap dipakai: DoH, DNS, URL, API,
+             HTTP/SOCKS5, VPN, Strict mode, .txt.
+
+======================================================================  2. KERANGKA APLIKASI (SHELL)
+======================================================================
+
+KomikBrowserApp membungkus semua layar dengan Scaffold berisi:
+
+1) BOTTOM NAVIGATION BAR (selalu tampil di bawah)
+   4 item, ikon + label, memakai NavigationBarItem:
+     - Beranda    (ikon Home)      tag nav-browser
+     - Unduhan    (ikon Download)  tag nav-downloads
+     - Riwayat    (ikon History)   tag nav-history
+     - Pengaturan (ikon Settings)  tag nav-settings
+   Berpindah item = menutup semua route sekunder (routePath dikosongkan)
+   dan memuat ulang daftar Riwayat/Unduhan dari penyimpanan.
+
+2) AREA KONTEN (di atas bottom bar)
+   Menampilkan salah satu:
+     a. Route sekunder (lihat daftar di bagian 4) — menimpa seluruh
+        area konten, bottom bar tetap ada.
+     b. Tab bottom-nav yang aktif:
+          BERANDA    -> BrowserScreen (halaman browser penuh)
+          UNDUHAN    -> DownloadsScreen
+          RIWAYAT    -> HistoryScreen
+          PENGATURAN -> SettingsScreen
+   Navigasi antar-route memakai tumpukan sederhana: routePath berisi
+   nama route dipisah "|" (mis. "pengaturan|pengaturan-browser");
+   Back = memotong segmen terakhir. BackHandler global aktif selama
+   ada route sekunder.
+
+3) SNACKBAR
+   SnackbarHost global di shell (dipakai juga oleh browser untuk pesan
+   seperti "Tautan disalin.", "Tab ditutup" + aksi Urungkan, error SSL,
+   peringatan VPN/izin, dll). Toast tidak dipakai.
+
+Warna status/import: setiap layar memakai MaterialTheme.colorScheme.*,
+tidak ada warna hardcode kecuali beberapa status (mis. hijau "koneksi OK"
+#2E7D32 di AI settings, hitam/putih overlay gambar komik).
+
+======================================================================  3. LAYAR BERANDA / BROWSER (BrowserScreen)
+======================================================================
+
+Ini layar ter utama. Urutan vertikal dari atas ke bawah (di dalam
+Column fillMaxSize, di atas bottom navigation bar):
+
+  [ A. BARIS CHIP TAB ]  (selalu tampil)
+  [ B. TOOLBAR BROWSER ] (bisa tersembunyi otomatis)
+  [ C. BANNER PERINGATAN ADBLOCK ] (kondisional)
+  [ D. BAR CARI DI HALAMAN ]       (kondisional)
+  [ E. AREA KONTEN: NewTabContent / WebView / fullscreen view ]
+  [ F. PANEL PENERJEMAH HALAMAN ]  (overlay menempel bawah area E)
+
+  Di luar Column (overlay penuh):
+  [ G. TAB SWITCHER SHEET ] (ModalBottomSheet, saat tab switcher dibuka)
+
+----------------------------------------------------------------------
+A. BARIS CHIP TAB (terbuka)
+----------------------------------------------------------------------
+- LazyRow horizontal, padding 8dp kiri-kanan, 4dp atas-bawah, jarak 8dp.
+- Satu chip per tab (TabChip): Surface onClick, bentuk shapes.medium.
+    * Tab aktif  : latar primary, teks onPrimary, tanpa border.
+    * Tab lain   : latar surface, teks onSurface, border 1dp outline.
+    * Tab pribadi: ikon gembok 16dp di kiri judul.
+    * Tinggi minimal 40dp; judul 1 baris ellipsis.
+    * Tombol X (40dp) di kanan untuk menutup tab -> snackbar
+      "Tab ditutup" dengan aksi "Urungkan".
+- Tab baru dari popup iklan juga muncul di baris ini dan tidak
+  menghentikan terjemahan tab asal.
+
+----------------------------------------------------------------------
+B. TOOLBAR BROWSER (BrowserToolbar.kt)
+----------------------------------------------------------------------
+Dua baris + indikator progres; dibungkus AnimatedVisibility(visible =
+toolbarVisible) sehingga bisa menyusut. Tinggi tombol ikon 40dp.
+
+  Baris 1:
+    - Back   (panah kiri, tag nav-back)      : enabled bila canGoBack
+    - Forward(panah kanan, tag nav-forward)  : enabled bila canGoForward
+    - Omnibox: OutlinedTextField 1 baris, placeholder "Cari atau alamat",
+      shape medium, tag url-input, IME action Go = navigasi.
+      Saat fokus: back pertama hanya mengembalikan teks ke URL tab.
+    - Reload/Stop (tag nav-reload-stop): ikon Refresh saat selesai,
+      ikon Close saat memuat (menghentikan muat).
+    (tanpa tombol Home terpisah; homepage = tab baru)
+
+  Baris 2 (ikon kiri ke kanan):
+    - Bookmark (tag bookmark-button): ikon Bookmark terisi bila URL aktif
+      sudah di-bookmark, BookmarkBorder bila belum.
+    - Tab count (tag tab-count-button): ikon Tab + angka jumlah tab;
+      membuka Tab Switcher Sheet.
+    - Overflow menu (tag menu-button, ikon titik tiga) -> DropdownMenu.
+    (space kanan dibiarkan kosong)
+
+  Indikator muat: LinearProgressIndicator tinggi 3dp, lebar penuh,
+  progress 0..100, muncul hanya saat tab aktif isLoading (tag progress-bar).
+
+  Perilaku auto-hide ("Sembunyikan toolbar saat gulir" di Pengaturan
+  Browser, default lihat BrowserSettings):
+    - gulir ke bawah > 24px dari posisi sebelumnya -> toolbar hilang
+      (AnimatedVisibility).
+    - gulir ke atas > 24px -> toolbar muncul lagi.
+    - scrollY <= 8px -> selalu muncul.
+    - Pindah tab atau buka halaman baru -> toolbar dipaksa muncul.
+
+----------------------------------------------------------------------
+C. BANNER PERINGATAN ADBLOCK (kondisional, tag adblock-warning)
+----------------------------------------------------------------------
+Surface lebar penuh, warna errorContainer, muncul bila:
+  DNS adblock aktif (adblockState.config.enabled) DAN DNS dianggap
+  tidak sehat (dnsHealthy=false).
+Teks bodySmall onErrorContainer:
+  "DNS Adblock gagal dihubungi. Mode longgar aktif: iklan mungkin lolos."
+
+----------------------------------------------------------------------
+D. BAR CARI DI HALAMAN (FindInPageBar.kt, tag find-input dll.)
+----------------------------------------------------------------------
+Surface tonalElevation 2dp, satu baris:
+  - OutlinedTextField (tag find-input) placeholder "Cari di halaman",
+    IME action Search.
+  - Teks status (tag find-status) mis. "1/5" (hanya bila ada).
+  - Tombol panah atas (find-prev, hasil sebelumnya).
+  - Tombol panah bawah (find-next, hasil berikutnya).
+  - Tombol X (find-close) -> menutup bar dan membersihkan sorotan.
+Dibuka dari menu "Cari di halaman"; mengetik memanggil findAllAsync
+WebView; query kosong membersihkan match.
+
+----------------------------------------------------------------------
+E. AREA KONTEN (Box weight(1f))
+----------------------------------------------------------------------
+1) NewTabContent (halaman tab baru) — tampil bila tidak ada tab aktif,
+   atau tab aktif belum punya URL dan belum punya konten lokal:
+     - Kolom scroll vertikal, padding 24dp, rata tengah, isi di tengah
+       layar secara vertikal.
+     - Judul "Komik Browser" (headlineSmall).
+     - Subjudul "Cari komik atau ketik alamat web" (bodyMedium,
+       onSurfaceVariant).
+     - OutlinedTextField lebar penuh (tag home-search-input),
+       placeholder "Cari dengan <nama mesin pencari>", shape medium,
+       IME Search langsung mencari.
+     - Tombol utama "Cari" (Button, lebar penuh, tinggi min 48dp).
+     - Tombol outline "Buka file .txt" (tag txt-open-button, tinggi min
+       48dp) -> pemilih file teks; hasil dibuka sebagai tab konten
+       lokal bertema pembaca teks.
+     - Bila ada bookmark: label "Bookmark" (titleSmall) + SATU baris
+       berisi maksimal 4 tombol outline bookmark (tag home-bookmark-0..3,
+       masing-masing weight(1f), tinggi 48dp, judul 1 baris ellipsis).
+     - Bila ada riwayat: label "Terbaru" + maksimal 5 TextButton
+       vertikal (tag home-history-0..4, tinggi 48dp) berisi judul dan
+       URL kecil abu-abu di bawahnya.
+     - Tidak ada gambar/logo hero, tidak ada kartu berita.
+
+2) WebView: AndroidView fillMaxSize memuat tab aktif; tiap tab punya
+   WebView sendiri (dipool, maksimum beberapa WebView hidup; tab yang
+   tidak aktif disimpan state + posisi scroll). Konten lokal (.txt)
+   dimuat via loadDataWithBaseURL dengan tema baca.
+
+3) Fullscreen view (video/elemen custom WebView): AndroidView
+   fillMaxSize latar hitam, tag fullscreen-view, menutupi seluruh
+   layar termasuk toolbar; back pertama keluar fullscreen.
+
+----------------------------------------------------------------------
+F. PANEL PENERJEMAH HALAMAN (overlay bawah, tag page-translator-panel)
+----------------------------------------------------------------------
+Dibuka dari menu "Terjemahkan" atau menu pengaturan cepat. Panel adalah
+Surface menempel di bawah area konten (align BottomCenter), tonal 3dp,
+shadow 8dp, sudut atas 16dp, lebar penuh. Dua bentuk:
+
+ (1) TERURAI (penuh) — Column scroll, tinggi maksimal 460dp, padding
+     16dp, jarak antar-elemen 12dp:
+       - Baris judul: "Terjemahkan halaman" (titleMedium) + tombol X
+         48dp (page-translator-close).
+       - Baris switch "Otomatis" di kiri, Switch di kanan
+         (page-translator-auto-toggle).
+       - Segmented button 3 pilihan: Teks | Gambar | Semua
+         (page-translator-mode-text/-image/-all).
+       - Bila halaman teks polos (.txt), blok khusus:
+           chip ".txt" + "Halaman teks" (secondaryContainer, sudut 8dp),
+           baris 3 tombol tema Default | Sepia | Gelap
+             (txt-theme-default/sepia/dark; terpilih = Button,
+              lain = OutlinedButton, tinggi 40dp),
+           baris zoom: tombol "-" (txt-zoom-out), label "NN%"
+             (txt-zoom-label), tombol "+" (txt-zoom-in) — langkah 10%
+             (batas 80..200%).
+       - LinearProgressIndicator (page-translator-loading) saat teks
+         sedang diterjemahkan.
+       - Teks "Batch X/Y" (page-translator-text-progress) bila ada
+         progres teks.
+       - Teks error merah (page-translator-error) bila ada.
+       - Hitungan: "N blok teks terdeteksi." / "Tidak ada teks
+         terdeteksi di halaman." (hanya mode Teks/Semua).
+       - Bagian gambar (mode Gambar/Semua): "N gambar terdeteksi." /
+         "Tidak ada gambar di halaman." (page-translator-image-count),
+         tombol outline "Hanya Terlihat: Ya/Tidak"
+         (page-translator-image-visible-toggle), teks progres
+         "Progres gambar: d/total (gagal g)"
+         (page-translator-image-progress), dan tombol "Batalkan"
+         (page-translator-image-cancel) saat batch gambar berjalan.
+       - Tombol utama lebar penuh tinggi 48dp (page-translator-translate),
+         teks berubah: "Terjemahkan Teks" / "Terjemahkan Gambar" /
+         "Terjemahkan Semua"; disabled bila tidak ada bahan atau ada
+         proses berjalan.
+       - Tombol outline "Kembalikan teks asli" (page-translator-restore)
+         hanya muncul bila ada hasil terjemahan teks atau gambar.
+       - TIDAK ada daftar pasangan teks, daftar hasil gambar, atau
+         preview di panel.
+
+ (2) MINI-BAR (tag page-translator-mini-bar) — bentuk ringkas:
+       - Surface menempel bawah, sudut atas 16dp, padding 12/8dp.
+       - Baris: teks status (kiri, weight 1f) + tombol (kanan, 40dp,
+         tinggi min 40dp): "Batalkan" (hanya saat batch gambar),
+         "Kembalikan asli" (bila ada hasil), "Perluas"
+         (page-translator-expand), tombol X (page-translator-close).
+       - Status: "Menerjemahkan gambar...", "Menerjemahkan teks...",
+         "Terjemahan berhenti karena kesalahan.", "Teks dan gambar
+         selesai diterjemahkan.", "Teks selesai diterjemahkan.",
+         "Gambar selesai diterjemahkan.", "Siap menerjemahkan."
+       - Progress bar tipis saat sibuk; teks "Progres gambar...",
+         "Batch X/Y", dan error di bawahnya.
+   Panel otomatis menciut ke mini-bar saat terjemahan dimulai (tombol
+   utama ditekan atau Otomatis memicu). Panel menutupi bagian bawah
+   halaman setinggi dirinya, bukan mendorong WebView (overlay).
+
+----------------------------------------------------------------------
+G. TAB SWITCHER SHEET (ModalBottomSheet, tag tab-switcher)
+----------------------------------------------------------------------
+Lembar bawah dengan Column scroll, padding 16dp:
+  - Header: judul "Tab" (titleLarge) + tombol teks "Urungkan"
+    (tab-undo) bila ada tab yang baru ditutup.
+  - Baris aksi: "Tab baru" (tab-new) dan "Tab pribadi baru"
+    (new-private-tab) — TextButton tinggi min 48dp.
+  - Daftar tab normal (non-pribadi) sebagai kartu (TabRowCard):
+      * Card lebar penuh, tinggi min 48dp, onClick memilih tab.
+      * Tab terpilih: latar primaryContainer; lainnya surface.
+      * Isi: (gembok 16dp bila pribadi), judul (bodyMedium, 1 baris),
+        URL (bodySmall abu-abu, 1 baris), tombol duplikat (ikon
+        ContentCopy, 44dp, tag tab-duplicate-<id>), tombol tutup (ikon
+        Close, 44dp, tag tab-close-<id>).
+  - Bila ada tab pribadi: pemisah judul "Tab pribadi" (labelLarge abu)
+    + tombol teks "Tutup semua" -> menutup semua tab pribadi, membersihkan
+    cookie/storage/cache, lalu snackbar peringatan bahwa sesi login tab
+    normal ikut terhapus. Di bawahnya kartu tab pribadi yang sama.
+  - Menutup tab terakhir: sheet ikut tertutup.
+
+----------------------------------------------------------------------
+H. MENU OVERFLOW TOOLBAR (DropdownMenu, tag menu-*)
+----------------------------------------------------------------------
+Urutan item (teks saja, tanpa ikon):
+  1. "Terjemahkan"            (menu-translator) -> buka panel penerjemah
+  2. "Pengaturan"             (menu-settings)   -> route "pengaturan"
+  3. "Cari di halaman"        (menu-find-in-page) -> buka FindInPageBar
+  4. "Izinkan situs ini (adblock)" / "Blokir iklan di situs ini"
+                              (menu-toggle-adblock) -> whitelist host aktif
+  5. "Situs desktop" / "Matikan situs desktop" (menu-desktop-mode) ->
+     ubah setting desktopMode + reload
+  6. "Bagikan"                (menu-share)      -> share sheet tautan
+  7. "Salin tautan"           (menu-copy-link)  -> clipboard + snackbar
+  8. "Bookmark"               (menu-bookmarks)  -> route "bookmarks"
+  9. "Tab pribadi baru"       (menu-private-tab)-> buka tab pribadi
+ 10. "Riwayat"                (menu-history)    -> tab Riwayat
+ 11. "Unduhan"                (menu-downloads)  -> tab Unduhan
+ 12. "Pengaturan Browser"     (menu-browser-settings) -> route
+     "browser-settings"
+
+Menu ditutup otomatis setelah item dipilih.
+
+----------------------------------------------------------------------
+I. URUTAN TOMBOL BACK DI BROWSER (BackActionResolver)
+----------------------------------------------------------------------
+Back diproses berurutan; yang pertama benar menang:
+  1. Fullscreen        -> keluar fullscreen
+  2. Menu overflow     -> tutup menu
+  3. Omnibox fokus     -> unfocus + kembalikan teks ke URL
+  4. Bar cari halaman  -> tutup bar cari
+  5. Tab switcher      -> tutup sheet
+  6. Panel terjemahan  -> tutup panel (teks yang sudah terpasang tetap)
+  7. WebView bisa back -> WebView.goBack()
+  8. Tab anak (punya openerTabId / dibuka dari tab lain, mis. popup
+     iklan)             -> tutup tab anak + snackbar "Tab ditutup"/
+                          "Urungkan"
+  9. Selain itu        -> sistem (keluar aplikasi)
+
+======================================================================  4. DAFTAR ROUTE SEKUNDER & LAYAR LAIN
+======================================================================
+
+Ringkasan: semua route sekunder tampil di area konten shell (di atas
+bottom bar). Yang punya TopAppBar sendiri: "pengaturan", "adblock-dns",
+"bookmarks", "browser-settings", plus layar dengan Scaffold internal
+(UblockDns, Proxy, Penerjemah, AI Settings).
+
+A. PENGATURAN (tab bottom-nav ke-4)
+   SettingsScreen dengan showTitle=true:
+     - Judul "Pengaturan" (headlineSmall, padding 16dp).
+     - ListItem "Mesin pencari" (subjudul nama mesin aktif, ikon panah
+       bawah) -> DropdownMenu daftar mesin pencari.
+     - Deretan ListItem (ikon panah kanan, tinggi min 48dp) dipisah
+       HorizontalDivider warna outline:
+         * "Penerjemah AI"            -> route "ai-settings"
+         * "Adblock (uBlockDNS)"      -> route "ublockdns"
+         * "Proxy"                    -> route "proxy"
+         * "Buka Penerjemah"          -> route "translator"
+         * "Pengaturan Browser"       -> route "browser-settings"
+         * "Bookmark"                 -> route "bookmarks"
+         * "Adblock & DNS (browser)"  -> route "adblock-dns"
+
+B. PENGATURAN DARI MENU BROWSER (route "pengaturan")
+   Tampilan sama seperti di atas, tetapi:
+     - Dibungkus TopAppBar berjudul "Pengaturan Browser" dengan panah
+       kembali (bukan judul "Pengaturan" besar di dalam konten).
+     - Fungsi sama (mesin pencari, daftar menu ke layar lain).
+     - Bottom bar tetap menampilkan tab yang sedang dipilih.
+
+C. PENGATURAN BROWSER (route "browser-settings")
+   TopAppBar "Pengaturan Browser" + panah kembali. Kolom scroll, padding
+   16dp, berisi:
+     - Baris switch "Situs desktop" — deskripsi "Muat halaman dengan
+       tampilan desktop." (tag browser-setting-desktop).
+     - Baris switch "Sembunyikan toolbar saat gulir" — deskripsi
+       "Toolbar otomatis mengecil saat halaman digulir ke bawah."
+       (browser-setting-autohide).
+     - Subjudul "Mesin pencari" (titleSmall) + daftar mesin pencari:
+       tiap baris tinggi 48dp (tag browser-setting-engine-<id>):
+       nama mesin; bila aktif teks nama berwarna primary + label
+       "Aktif"; bila tidak ada tombol teks "Pilih".
+
+D. BOOKMARK (route "bookmarks")
+   TopAppBar "Bookmark" + panah kembali.
+   - Kosong: teks tengah "Belum ada bookmark."
+   - Ada isi: LazyColumn (tag bookmarks-list) berisi ListItem:
+       judul (1 baris), URL kecil abu-abu (1 baris), tombol ikon
+       Delete di kanan (48dp, tag bookmark-delete-<url>, deskripsi
+       "Hapus bookmark <judul>"). Klik baris membuka bookmark di tab
+       baru browser.
+
+E. ADBLOCK & DNS (BROWSER) (route "adblock-dns")
+   TopAppBar "Adblock & DNS". Kolom scroll padding 16dp, jarak 12dp:
+     - Judul dalam "Adblock & DNS (Browser)" (titleLarge).
+     - Paragraf penjelasan singkat (bodySmall abu).
+     - Subjudul "DNS langsung" (titleMedium).
+     - Grid 2x2 tombol preset tinggi 48dp:
+         Google | Cloudflare  (baris 1)
+         Quad9  | Kustom      (baris 2)
+       Terpilih = Button penuh, lain = OutlinedButton
+       (tag adblock-dns-google/-cloudflare/-quad9/-custom).
+       Kustom mengosongkan field URL.
+     - OutlinedTextField lebar penuh label "URL DoH HTTPS", placeholder
+       "https://dns.google/dns-query", tag adblock-doh-url.
+     - Baris 2 tombol: "Tes DNS" (outline, adblock-test) |
+       "Simpan" (Button, adblock-save) — tinggi 48dp.
+     - Tombol lebar penuh "Simpan & Gunakan sebagai DNS" (adblock-save-use).
+     - LinearProgressIndicator saat tes berjalan.
+     - Teks hasil tes (adblock-message): warna primary bila sukses,
+       error bila gagal.
+     - Baris switch "Gunakan sebagai DNS Adblock" (adblock-enable-toggle).
+     - Subjudul "Blokir pelacak & iklan" + segmented 3 pilihan:
+         Normal | Agresif | Nonaktif
+         (adblock-tracker-mode-normal/-aggressive/-inactive).
+       Diikuti penjelasan bodySmall tentang perbedaan mode.
+     - Baris switch "DNS Internal Browser" + deskripsi "Eksperimental:
+       request GET browser di-resolve lewat DoH pilihan Anda, lalu
+       diambil aplikasi sendiri." (adblock-internal-dns-toggle).
+     - Baris switch "Strict mode" + deskripsi "Blokir situs bila DNS
+       Adblock gagal dihubungi (fail-closed)." (adblock-strict-toggle).
+     - Teks "Iklan diblokir: N" (adblock-counter).
+     - Bila ada whitelist: subjudul "Situs diizinkan" + daftar baris
+       tinggi 48dp: host (kiri, weight 1f) + tombol outline "Hapus"
+       kanan (adblock-whitelist-remove-<host>).
+
+F. ADBLOCK UBLOCKDNS (route "ublockdns", alias "ublock")
+   Layar onboarding ber-Scaffold, TopAppBar "Adblock uBlockDNS".
+   Kolom scroll padding 16dp, jarak 12dp, berisi 4 kartu langkah
+   (StepCard: Card lebar penuh, padding 16dp, judul "1." + judul
+   langkah dengan nomor tebal di kiri):
+     1. "Buat akun" — deskripsi singkat + OutlinedButton "Buka uBlockDNS".
+     2. "Dashboard" — deskripsi + OutlinedButton "Buka Dashboard".
+     3. "DoH URL" — deskripsi + OutlinedTextField label "Tempel DoH URL"
+        (tag doh-url-input) + Button "Tes koneksi"/"Menguji..."
+        (doh-test-button) + teks error validasi merah / status hasil
+        ("Terhubung (N ms)" primary atau pesan error).
+     4. "Aktifkan adblock (VPN)" — deskripsi "VPN DNS hanya aktif bila
+        DoH URL uBlockDNS valid." + teks kecil + Switch
+        (doh-enable-toggle); switch tidak bisa aktif bila URL tidak valid.
+   Ditutup dengan dua paragraf bodySmall penjelasan uBlockDNS/VPN.
+
+G. PROXY (route "proxy")
+   Scaffold dengan TopAppBar "Proxy" + panah kembali, dan
+   ExtendedFloatingActionButton di kanan bawah (ikon +, teks
+   "Tambah proxy", tag proxy-add-button). Scaffold punya SnackbarHost
+   sendiri (pesan "Proxy terhubung." / error tes).
+   Isi (kolom scroll, padding 16dp, jarak 12dp):
+     - Baris "Gunakan proxy untuk browser" + Switch
+       (proxy-enabled-toggle).
+     - Bila proxy aktif tapi belum ada yang dipilih: teks error
+       "Pilih proxy dulu."
+     - Kosong: "Belum ada proxy."
+     - Kartu per proxy (Card lebar penuh, padding 12dp):
+         baris atas: RadioButton (memilih proxy aktif) + kolom nama
+           (titleMedium) / tipe "HTTP" atau "SOCKS5" / "host:port"
+           (bodySmall);
+         baris bawah rata kanan: TextButton "Tes", "Ubah", "Hapus".
+     - Spacer 72dp di akhir agar kartu tidak tertutup FAB.
+   Dialog tambah/ubah memakai ProxyFormDialog (lihat bagian 5).
+
+H. PENERJEMAH (route "translator", menu "Buka Penerjemah")
+   Scaffold TopAppBar "Penerjemah" + panah kembali + ikon roda gigi
+   kanan (ke Pengaturan Penerjemah AI).
+   Kolom scroll padding 16dp, jarak 12dp:
+     - Segmented 2 pilihan: "Teks" | "Gambar".
+     - LinearProgressIndicator saat memuat; teks error merah.
+     - Mode Teks:
+         OutlinedTextField label "Teks komik", placeholder "Tempel teks
+         komik di sini", minLines 5 (translator-text-input);
+         Button lebar penuh "Terjemahkan" (translator-text-button);
+         bila ada hasil: judul "Hasil terjemahan" + teks hasil
+         (translator-text-result).
+     - Mode Gambar:
+         Button lebar penuh "Pilih gambar" (translator-pick-image)
+         -> pemilih galeri image/*;
+         bila ada gambar: teks "Gambar dipilih: W×H", pratinjau ComicOverlay
+         (gambar aspect-ratio lebar penuh; tiap blok terjemahan digambar
+         sebagai kotak putih dengan teks hitam di posisi koordinat blok);
+         Button "Terjemahkan gambar" (translator-image-button);
+         bila ada hasil: "Tidak ada teks terdeteksi." atau judul "Hasil
+         terjemahan" + daftar baris "asli → terjemahan".
+
+I. PENGATURAN PENERJEMAH AI (route "ai-settings")
+   Scaffold TopAppBar "Pengaturan Penerjemah AI" + panah kembali.
+   Kolom scroll padding 16dp, jarak 12dp:
+     - Field: "Base URL" (ai-base-url), "API key" (ai-api-key, teks
+       disamarkan), "Model" (ai-model), "Bahasa target"
+       (ai-target-language), "Instruksi gaya (opsional)" (ai-style,
+       minLines 3, placeholder "Contoh: terjemahkan dengan bahasa gaul").
+     - Button lebar penuh "Muat daftar model" (ai-load-models).
+     - Button lebar penuh "Tes koneksi" (ai-test-connection) + progress
+       bar saat tes + teks hasil (hijau #2E7D32 bila OK, error bila
+       gagal).
+     - Bila daftar model termuat: deretan FilterChip horizontal-scroll
+       (nama model; klik mengisi field Model).
+     - Teks error / error validasi merah.
+     - Button lebar penuh "Simpan" (ai-save) — validasi lalu kembali.
+
+J. UNDUHAN (tab bottom-nav)
+   Kolom padding 16dp:
+     - Baris judul "Unduhan" (headlineSmall) + TextButton "Bersihkan"
+       di kanan (hanya bila ada isi).
+     - Kosong: "Belum ada unduhan." (abu, padding atas 24dp).
+     - Ada isi: LazyColumn jarak 8dp berisi kartu unduhan (Card latar
+       surface, border 1dp outline): nama file (bodyLarge 1 baris),
+       baris kecil "status · url" (bodySmall abu), tombol ikon Delete
+       48dp di kanan. Tinggi min 56dp.
+
+K. RIWAYAT (tab bottom-nav)
+   Susunan identik dengan Unduhan:
+     - Baris judul "Riwayat" + TextButton "Bersihkan".
+     - Kosong: "Belum ada riwayat."
+     - Kartu riwayat (Card onClick, border outline, tinggi min 56dp):
+       judul (bodyLarge 1 baris), URL (bodySmall abu), tombol X 48dp
+       di kanan untuk menghapus entri. Klik kartu membuka entri di tab
+       baru browser.
+
+======================================================================  5. DIALOG, SHEET, DAN ELEMEN MENGAMBANG
+======================================================================
+
+A. PROXY FORM DIALOG (ProxyFormDialog.kt, tag proxy-form-dialog)
+   Bukan AlertDialog Material, melainkan overlay Box penuh manual:
+     - Latar scrim hitam transparan (scrim alpha 0.32) yang bisa
+       diklik untuk menutup.
+     - Surface tengah: padding 24dp luar, lebar maks 560dp, tinggi
+       maks 640dp, shape extraLarge, tonal + shadow 6dp, klik di dalam
+       tidak menutup; BackHandler menutup dialog.
+     - Kolom scroll padding 24dp, jarak 8dp:
+         judul "Tambah proxy" / "Ubah proxy" (headlineSmall);
+         field "Nama" (proxy-name);
+         label "Tipe proxy" + segmented HTTP | SOCKS5
+           (proxy-type-http/-socks5);
+         field "Host" (proxy-host);
+         field "Port" (proxy-port, keyboard angka, hanya digit);
+         field "Username (opsional)" (proxy-username);
+         field "Password (opsional)" (proxy-password, disamarkan);
+         baris tombol outline "Tes"/"Menguji..." (proxy-test-button) +
+           teks "Menguji koneksi..." saat tes;
+         teks hasil tes (primary sukses / error gagal);
+         baris tombol kanan: TextButton "Batal" + Button "Simpan"
+           (proxy-save-button).
+       Validasi inline: field salah diberi isError + supportingText
+       merah ("Nama wajib diisi.", "Host wajib diisi.", pesan port).
+
+B. TAB SWITCHER SHEET — lihat bagian 3.G (ModalBottomSheet).
+
+C. DROPDOWN MENU — menu overflow toolbar browser dan menu mesin
+   pencari di Pengaturan (DropdownMenu standar Material 3).
+
+D. SNACKBAR — tampil di bawah layar (di atas bottom bar / di dalam
+   Scaffold layar yang punya SnackbarHost sendiri seperti Proxy).
+   Pesan yang sering muncul: "Tautan disalin.", "Tab ditutup" +
+   "Urungkan", "Iklan diblokir...", error SSL main-frame (host + kode),
+   pembukaan file .txt gagal, peringatan VPN/izin, "Sesi tab pribadi
+   dibersihkan...", pesan unduhan.
+
+E. PRATINJAU GAMBAR KOMIK (ComicOverlay) — lihat 4.H.
+
+======================================================================  6. KONSISTENSI UKURAN, JARAK, & AKSESIBILITAS
+======================================================================
+
+- Padding layar standar: 16dp; padding halaman tab baru 24dp.
+- Jarak antar-elemen form: 8-12dp; bagian utama 12dp.
+- Target sentuh:
+    * Tombol utama/outlined besar: tinggi min 48dp.
+    * IconButton toolbar & panel: 40dp (di bawah anjuran 48dp).
+    * Tombol tutup/duplikat di sheet tab: 44dp.
+    * Baris daftar & kartu: tinggi min 48-56dp.
+    * Chip tab: tinggi min 40dp; tombol X di dalamnya 40dp.
+- Teks deskripsi/sekunder memakai onSurfaceVariant; error memakai
+  colorScheme.error; status sukses memakai primary (kecuali AI settings
+  hijau #2E7D32).
+- Semua ikon punya contentDescription berbahasa Indonesia (mis.
+  "Halaman sebelumnya", "Muat ulang", "Daftar tab", "Tutup panel
+  terjemahan", "Tutup tab <judul>").
+- Hampir semua elemen interaktif diberi Modifier.testTag(...) untuk
+  pengujian Compose UI (pola: nav-*, menu-*, page-translator-*,
+  adblock-*, proxy-*, ai-*, tab-*, home-*, translator-*).
+- Tidak ada dependency UI tambahan: hanya Material 3 + ikon Material
+  bawaan + Compose foundation.
+
+======================================================================  7. HAL KHUSUS YANG PERLU DIKETAHUI (JUJUR)
+======================================================================
+
+- Judul ganda yang mirip: route "pengaturan" dari menu browser memakai
+  TopAppBar "Pengaturan Browser" padahal isinya daftar menu pengaturan
+  utama; "Pengaturan Browser" yang asli (switch desktop/auto-hide/
+  mesin pencari) ada di route "browser-settings".
+- Layar "Adblock & DNS (browser)" memakai TopAppBar "Adblock & DNS"
+  dan judul di dalam konten "Adblock & DNS (Browser)" — beda kapital.
+- Menu "Pengaturan" di browser dan tab "Pengaturan" di bottom bar
+  menuju konten yang sama tetapi dengan kerangka berbeda (lihat 4.A
+  dan 4.B).
+- Layar onboarding uBlockDNS lama dan layar "Adblock & DNS (browser)"
+  sama-sama ada; keduanya mengubah dohUrl/adblockEnabled dan memicu
+  sinkronisasi VPN.
+- Beberapa tombol ikon 40dp lebih kecil dari anjuran aksesibilitas
+  48dp Material; belum ada pengujian ukuran font besar / pembaca layar
+  menyeluruh.
+- Panel penerjemah menutupi bagian bawah halaman (overlay), bukan
+  mendorong konten WebView.
+- Toolbar browser bisa hilang saat gulir ke bawah; muncul lagi saat
+  gulir ke atas / dekat puncak / pindah tab.
+
+======================================================================  8. RUJUKAN FILE UI
+======================================================================
+
+ui/theme/Theme.kt                      tema warna + shapes
+ui/KomikBrowserApp.kt                  shell: bottom nav, route, snackbar
+ui/BrowserScreen.kt                    layar browser + overlay panel
+ui/browser/BrowserToolbar.kt           toolbar 2 baris + progres
+ui/browser/TabSwitcherSheet.kt         bottom sheet daftar tab
+ui/browser/NewTabContent.kt            halaman tab baru
+ui/browser/FindInPageBar.kt            bar cari di halaman
+ui/browser/BrowserSettingsScreen.kt    pengaturan browser
+ui/browser/BookmarksScreen.kt          daftar bookmark
+ui/translator/PageTranslatorPanel.kt   panel + mini-bar penerjemah
+ui/translator/TranslatorScreen.kt      penerjemah teks/gambar mandiri
+ui/translator/ComicOverlay.kt          pratinjau blok terjemahan gambar
+ui/translator/AiSettingsScreen.kt      form pengaturan AI
+ui/adblock/AdblockDnsSettingsScreen.kt adblock & DNS browser
+ui/onboarding/UblockDnsOnboardingScreen.kt  onboarding uBlockDNS
+ui/proxy/ProxyScreen.kt                daftar + FAB proxy
+ui/proxy/ProxyFormDialog.kt            dialog tambah/ubah proxy
+ui/HomeScreen.kt                       komponen pencarian lama (tidak
+                                       lagi dipakai shell; NewTabContent
+                                       yang aktif)
+ui/DownloadsScreen.kt                  daftar unduhan
+ui/HistoryScreen.kt                    daftar riwayat
+ui/SettingsScreen.kt                   daftar pengaturan
+
+Catatan: dokumen ini menjelaskan tampilan berdasarkan kode saat ini;
+tidak ada perubahan kode yang dilakukan untuk penulisan dokumen ini.
