@@ -17,6 +17,8 @@ data class BrowserSettings(
     val adblockEnabled: Boolean = false,
     val activeProxyId: String? = null,
     val proxyEnabled: Boolean = false,
+    val desktopMode: Boolean = false,
+    val autoHideToolbar: Boolean = true,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -44,6 +46,8 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("adblockEnabled", settings.adblockEnabled)
         .put("activeProxyId", settings.activeProxyId ?: JSONObject.NULL)
         .put("proxyEnabled", settings.proxyEnabled)
+        .put("desktopMode", settings.desktopMode)
+        .put("autoHideToolbar", settings.autoHideToolbar)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -68,6 +72,8 @@ class AppSettingsStore(private val store: KeyValueStore) {
             adblockEnabled = json.optBoolean("adblockEnabled", defaults.adblockEnabled),
             activeProxyId = activeProxyId,
             proxyEnabled = json.optBoolean("proxyEnabled", defaults.proxyEnabled),
+            desktopMode = json.optBoolean("desktopMode", defaults.desktopMode),
+            autoHideToolbar = json.optBoolean("autoHideToolbar", defaults.autoHideToolbar),
         )
     }
 
