@@ -35,7 +35,6 @@ class AdblockDnsSettingsScreenTest {
     private lateinit var storage: DnsAdblockStorage
 
     private fun launch(
-        onApplyDns: (String, Boolean) -> Unit = { _, _ -> },
         onInternalDnsChange: (Boolean) -> Unit = {},
         internalDnsEnabled: Boolean = false,
     ): AdblockDnsController {
@@ -50,7 +49,6 @@ class AdblockDnsSettingsScreenTest {
             KomikBrowserTheme {
                 AdblockDnsSettingsScreen(
                     controller = controller,
-                    onApplyDns = onApplyDns,
                     internalDnsEnabled = internalDnsEnabled,
                     onInternalDnsChange = onInternalDnsChange,
                 )
@@ -60,8 +58,7 @@ class AdblockDnsSettingsScreenTest {
     }
 
     @Test fun saveAndUseEnablesToggleAndPersists() {
-        val applied = mutableListOf<Pair<String, Boolean>>()
-        launch(onApplyDns = { url, enabled -> applied += url to enabled })
+        launch()
         compose.onNodeWithTag("adblock-enable-toggle").assertIsOff()
 
         compose.onNodeWithTag("adblock-doh-url").performTextReplacement("https://dns.test/q")
@@ -70,7 +67,6 @@ class AdblockDnsSettingsScreenTest {
 
         assertTrue(storage.loadConfig().enabled)
         assertEquals("https://dns.test/q", storage.loadConfig().dohUrl)
-        assertEquals(listOf("https://dns.test/q" to true), applied)
         compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
         compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
         compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()
@@ -180,5 +176,11 @@ class AdblockDnsSettingsScreenTest {
         compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
         compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
         compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()
+    }
+
+    @Test fun noVpnTextOrDialogAppearsOnSettingsScreen() {
+        launch()
+        compose.onNodeWithText("VPN", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Izin VPN", substring = true).assertDoesNotExist()
     }
 }

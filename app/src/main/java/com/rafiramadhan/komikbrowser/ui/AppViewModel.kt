@@ -34,11 +34,7 @@ import com.rafiramadhan.komikbrowser.translator.AiGateway
 import com.rafiramadhan.komikbrowser.translator.PageImageLoader
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.TranslationCache
-import com.rafiramadhan.komikbrowser.translator.ProtectedSocketFactory
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
-import com.rafiramadhan.komikbrowser.vpn.BrowserVpnService
-import com.rafiramadhan.komikbrowser.vpn.VpnManager
-import com.rafiramadhan.komikbrowser.vpn.VpnResolution
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -51,6 +47,11 @@ class AppViewModel(
     val settingsStore = AppSettingsStore(store)
     var settings by mutableStateOf(settingsStore.load())
         private set
+
+    init {
+        DnsAdblockStorage(store).migrateLegacyBrowserSettings(settings.dohUrl, settings.adblockEnabled)
+    }
+
     val tabManager = TabManager()
     val historyStore = HistoryStore(store)
     val downloadStore = DownloadStore(store)
@@ -62,13 +63,7 @@ class AppViewModel(
     val history = mutableStateListOf<HistoryEntry>()
     val downloads = mutableStateListOf<DownloadEntry>()
     val bookmarks = mutableStateListOf<Bookmark>()
-    val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .socketFactory(
-            ProtectedSocketFactory { socket ->
-                BrowserVpnService.activeService?.protect(socket) ?: false
-            },
-        )
-        .build()
+    val httpClient: OkHttpClient = OkHttpClient.Builder().build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
     val dohDnsResolver = DohDnsResolver(httpClient)
@@ -86,8 +81,6 @@ class AppViewModel(
         aiClient,
         pageImageLoader,
     )
-    val vpnManager: VpnManager? = appContext?.let { VpnManager(it) }
-
     fun start() {
         val saved = TabStateCodec.decode(store.getString(TABS_V2_KEY))
         if (saved.isNotEmpty()) {
@@ -103,12 +96,6 @@ class AppViewModel(
     fun updateSettings(next: BrowserSettings) {
         settings = next
         settingsStore.save(next)
-    }
-
-    fun syncVpn(): VpnResolution? = vpnManager?.sync(settings, proxyStore.all())
-
-    fun onVpnConsentResult(granted: Boolean) {
-        vpnManager?.onConsentResult(granted)
     }
 
     fun refreshProxies() {

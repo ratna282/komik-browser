@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 import org.junit.Assert.assertEquals
@@ -60,9 +61,9 @@ class AppRoutesTest {
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()
 
-        compose.onNodeWithText("Adblock (uBlockDNS)").performClick()
+        compose.onNodeWithText("Adblock & DNS (browser)").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Buat akun").assertIsDisplayed()
+        compose.onNodeWithText("DNS langsung").assertIsDisplayed()
         compose.onNodeWithContentDescription("Kembali").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()

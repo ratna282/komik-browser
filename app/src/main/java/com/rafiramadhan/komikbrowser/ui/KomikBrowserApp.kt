@@ -1,8 +1,5 @@
 package com.rafiramadhan.komikbrowser.ui
 
-import android.content.Intent
-import android.net.Uri
-import android.net.VpnService
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,12 +29,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
@@ -47,13 +42,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rafiramadhan.komikbrowser.ui.adblock.AdblockDnsSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BookmarksScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
-import com.rafiramadhan.komikbrowser.ui.onboarding.UblockDnsOnboardingScreen
 import com.rafiramadhan.komikbrowser.ui.proxy.ProxyScreen
 import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.TranslatorScreen
-import com.rafiramadhan.komikbrowser.vpn.VpnResolution
-import com.rafiramadhan.komikbrowser.vpn.rememberVpnConsentLauncher
-import kotlinx.coroutines.launch
 enum class AppSection(val label: String) {
     BROWSER("Beranda"),
     DOWNLOADS("Unduhan"),
@@ -76,33 +67,6 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     val routes = remember(routePath) { routePath.split("|").filter { it.isNotEmpty() } }
     val activeRoute = routes.lastOrNull()
     val snackbarHostState = remember { SnackbarHostState() }
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val vpnConsentLauncher = rememberVpnConsentLauncher(viewModel.vpnManager) { granted ->
-        if (!granted) {
-            scope.launch { snackbarHostState.showSnackbar("Izin VPN diperlukan.") }
-        }
-    }
-
-    fun requestVpnConsentIfNeeded(resolution: VpnResolution?) {
-        if (resolution is VpnResolution.Start && viewModel.vpnManager?.hasPendingConsent() == true) {
-            val intent = VpnService.prepare(context)
-            if (intent != null) {
-                vpnConsentLauncher.launch(intent)
-            } else {
-                viewModel.onVpnConsentResult(true)
-            }
-        }
-    }
-
-    fun handleVpnResolution(resolution: VpnResolution?) {
-        when (resolution) {
-            is VpnResolution.Error -> scope.launch {
-                snackbarHostState.showSnackbar(resolution.message)
-            }
-            else -> requestVpnConsentIfNeeded(resolution)
-        }
-    }
 
     LaunchedEffect(Unit) {
         if (viewModel.browserController.tabs.value.tabs.isEmpty()) {
@@ -171,21 +135,6 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     controller = viewModel.translatorController,
                     onBack = { navigateBack() },
                 )
-                "ublockdns", "ublock" -> UblockDnsOnboardingScreen(
-                    settings = viewModel.settings,
-                    onSave = { url, enabled ->
-                        viewModel.updateSettings(
-                            viewModel.settings.copy(dohUrl = url, adblockEnabled = enabled),
-                        )
-                        handleVpnResolution(viewModel.syncVpn())
-                    },
-                    onOpenUrl = { url ->
-                        runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-                        }
-                    },
-                    onBack = { navigateBack() },
-                )
                 "proxy" -> ProxyScreen(
                     proxies = viewModel.proxies,
                     activeProxyId = viewModel.settings.activeProxyId,
@@ -195,10 +144,9 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     onSave = { proxy -> viewModel.saveProxy(proxy) },
                     onDelete = { id -> viewModel.deleteProxy(id) },
                     onBack = { navigateBack() },
-                    onSyncVpn = { handleVpnResolution(viewModel.syncVpn()) },
                     tester = viewModel.proxyTester,
                 )
-                "adblock-dns" -> Column(Modifier.fillMaxSize()) {
+                "adblock-dns", "ublockdns", "ublock" -> Column(Modifier.fillMaxSize()) {
                     TopAppBar(
                         title = { Text("Adblock & DNS") },
                         navigationIcon = {
@@ -209,12 +157,6 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     )
                     AdblockDnsSettingsScreen(
                         controller = viewModel.dnsAdblockController,
-                        onApplyDns = { url, enabled ->
-                            viewModel.updateSettings(
-                                viewModel.settings.copy(dohUrl = url, adblockEnabled = enabled),
-                            )
-                            handleVpnResolution(viewModel.syncVpn())
-                        },
                         internalDnsEnabled = viewModel.settings.internalDnsEnabled,
                         onInternalDnsChange = { on ->
                             viewModel.updateSettings(
@@ -366,7 +308,6 @@ private fun SettingsRouteContent(
         onSearchEngineChange = { id ->
             viewModel.updateSettings(viewModel.settings.copy(searchEngineId = id))
         },
-        onOpenUblockDns = { onOpenRoute("ublockdns") },
         onOpenProxy = { onOpenRoute("proxy") },
         onOpenAiSettings = { onOpenRoute("ai-settings") },
         onOpenTranslator = { onOpenRoute("translator") },

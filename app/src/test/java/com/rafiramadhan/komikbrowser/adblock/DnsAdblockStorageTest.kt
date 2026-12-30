@@ -56,6 +56,27 @@ class DnsAdblockStorageTest {
         assertTrue(loaded.enabled)
     }
 
+    @Test fun legacyBrowserSettingsMigrateOnceIntoAdblockConfig() {
+        assertTrue(storage.migrateLegacyBrowserSettings("https://my.ublockdns.com/profil", true))
+        val migrated = storage.loadConfig()
+        assertEquals("https://my.ublockdns.com/profil", migrated.dohUrl)
+        assertTrue(migrated.enabled)
+
+        assertFalse(storage.migrateLegacyBrowserSettings("https://dns.other/dns-query", false))
+        assertEquals("https://my.ublockdns.com/profil", storage.loadConfig().dohUrl)
+        assertTrue(storage.loadConfig().enabled)
+    }
+
+    @Test fun migrationDoesNothingWithoutLegacyValuesOrWhenConfigExists() {
+        assertFalse(storage.migrateLegacyBrowserSettings("", false))
+        assertEquals("", storage.loadConfig().dohUrl)
+
+        storage.saveConfig(AdblockConfig(dohUrl = "https://dns.keep/dns-query"))
+        assertFalse(storage.migrateLegacyBrowserSettings("https://dns.old/dns-query", true))
+        assertEquals("https://dns.keep/dns-query", storage.loadConfig().dohUrl)
+        assertFalse(storage.loadConfig().enabled)
+    }
+
     @Test fun corruptConfigFallsBackToDefaults() {
         store.putString(DnsAdblockStorage.CONFIG_KEY, "{rusak")
         val config = storage.loadConfig()

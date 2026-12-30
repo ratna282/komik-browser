@@ -40,7 +40,6 @@ import com.rafiramadhan.komikbrowser.adblock.TrackerBlockingMode
 fun AdblockDnsSettingsScreen(
     controller: AdblockDnsController,
     modifier: Modifier = Modifier,
-    onApplyDns: (String, Boolean) -> Unit = { _, _ -> },
     internalDnsEnabled: Boolean = false,
     onInternalDnsChange: (Boolean) -> Unit = {},
 ) {
@@ -64,7 +63,7 @@ fun AdblockDnsSettingsScreen(
     ) {
         Text("Adblock & DNS (Browser)", style = MaterialTheme.typography.titleLarge)
         Text(
-            "Blokir iklan langsung di browser memakai DNS-over-HTTPS. Pemblokiran mengikuti daftar filter dan aturan pada profil DNS Anda di dashboard uBlockDNS. Tidak perlu VPN.",
+            "Blokir iklan langsung di browser memakai DNS-over-HTTPS. Pemblokiran mengikuti daftar filter dan aturan pada profil DNS Anda di dashboard uBlockDNS.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -125,9 +124,7 @@ fun AdblockDnsSettingsScreen(
             }
             Button(
                 onClick = {
-                    if (controller.save(dohUrl, state.config.enabled, state.config.strictMode)) {
-                        onApplyDns(dohUrl.trim(), state.config.enabled)
-                    }
+                    controller.save(dohUrl, state.config.enabled, state.config.strictMode)
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("adblock-save"),
             ) {
@@ -136,9 +133,7 @@ fun AdblockDnsSettingsScreen(
         }
         Button(
             onClick = {
-                if (controller.saveAndUse(dohUrl, state.config.strictMode)) {
-                    onApplyDns(dohUrl.trim(), true)
-                }
+                controller.saveAndUse(dohUrl, state.config.strictMode)
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("adblock-save-use"),
         ) {
@@ -160,9 +155,7 @@ fun AdblockDnsSettingsScreen(
             title = "Gunakan sebagai DNS Adblock",
             checked = state.config.enabled,
             onCheckedChange = { on ->
-                if (controller.setEnabled(on)) {
-                    onApplyDns(state.config.dohUrl, on)
-                }
+                controller.setEnabled(on)
             },
             tag = "adblock-enable-toggle",
         )

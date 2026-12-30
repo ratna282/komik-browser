@@ -32,7 +32,6 @@ import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 fun SettingsScreen(
     settings: BrowserSettings,
     onSearchEngineChange: (String) -> Unit,
-    onOpenUblockDns: () -> Unit = {},
     onOpenProxy: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onOpenTranslator: () -> Unit = {},
@@ -73,8 +72,6 @@ fun SettingsScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         SettingsItem("Penerjemah AI", onOpenAiSettings)
-        HorizontalDivider(color = MaterialTheme.colorScheme.outline)
-        SettingsItem("Adblock (uBlockDNS)", onOpenUblockDns)
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)
         SettingsItem("Proxy", onOpenProxy)
         HorizontalDivider(color = MaterialTheme.colorScheme.outline)

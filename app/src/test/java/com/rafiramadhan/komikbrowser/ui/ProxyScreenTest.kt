@@ -36,7 +36,6 @@ class ProxyScreenTest {
         onToggleEnabled: (Boolean) -> Unit = {},
         onSave: (ProxyConfig) -> Unit = {},
         onDelete: (String) -> Unit = {},
-        onSyncVpn: () -> Unit = {},
         tester: ProxyTester = ProxyTester { """{"ok":true}""" },
     ) {
         compose.setContent {
@@ -50,7 +49,6 @@ class ProxyScreenTest {
                     onSave = onSave,
                     onDelete = onDelete,
                     onBack = {},
-                    onSyncVpn = onSyncVpn,
                     tester = tester,
                 )
             }

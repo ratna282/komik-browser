@@ -269,6 +269,14 @@ class AdblockDnsControllerTest {
         cacheCleanup()
     }
 
+    @Test fun customHttpsDohHostOutsideLegacyAllowlistIsAccepted() = runTest {
+        val controller = newController()
+        assertNull(controller.validateDohUrl("https://doh.custom-host.example/dns-query"))
+        assertTrue(controller.saveAndUse("https://doh.custom-host.example/dns-query", strictMode = false))
+        assertEquals("https://doh.custom-host.example/dns-query", storage.loadConfig().dohUrl)
+        assertTrue(controller.state.value.config.enabled)
+    }
+
     private fun cacheCleanup() {
         cachedBlocked = null
     }

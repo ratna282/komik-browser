@@ -54,7 +54,6 @@ fun ProxyScreen(
     onSave: (ProxyConfig) -> Unit,
     onDelete: (String) -> Unit,
     onBack: () -> Unit,
-    onSyncVpn: () -> Unit,
     tester: ProxyTester = ProxyTester(),
 ) {
     var showDialog by remember { mutableStateOf(false) }
@@ -122,7 +121,6 @@ fun ProxyScreen(
                         checked = proxyEnabled,
                         onCheckedChange = { checked ->
                             onToggleEnabled(checked)
-                            onSyncVpn()
                         },
                         modifier = Modifier.testTag("proxy-enabled-toggle"),
                     )
@@ -154,7 +152,6 @@ fun ProxyScreen(
                                         selected = proxy.id == activeProxyId,
                                         onClick = {
                                             onSetActive(proxy.id)
-                                            onSyncVpn()
                                         },
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
@@ -190,7 +187,6 @@ fun ProxyScreen(
                                     TextButton(
                                         onClick = {
                                             onDelete(proxy.id)
-                                            onSyncVpn()
                                         },
                                     ) {
                                         Text("Hapus")
@@ -210,7 +206,6 @@ fun ProxyScreen(
                 onDismiss = { showDialog = false },
                 onSave = { proxy ->
                     onSave(proxy)
-                    onSyncVpn()
                 },
                 tester = tester,
             )

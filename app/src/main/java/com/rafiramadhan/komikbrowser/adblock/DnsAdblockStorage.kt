@@ -18,6 +18,14 @@ class DnsAdblockStorage(private val store: KeyValueStore) {
         }.getOrDefault(AdblockConfig())
     }
 
+    fun migrateLegacyBrowserSettings(legacyDohUrl: String, legacyEnabled: Boolean): Boolean {
+        if (store.getString(CONFIG_KEY) != null) return false
+        val url = legacyDohUrl.trim()
+        if (url.isEmpty() && !legacyEnabled) return false
+        saveConfig(AdblockConfig(dohUrl = url, enabled = legacyEnabled))
+        return true
+    }
+
     fun saveConfig(config: AdblockConfig) {
         val json = JSONObject()
             .put("dohUrl", config.dohUrl)
