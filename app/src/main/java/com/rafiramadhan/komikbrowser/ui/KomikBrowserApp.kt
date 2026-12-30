@@ -3,10 +3,13 @@ package com.rafiramadhan.komikbrowser.ui
 import android.content.Intent
 import android.net.Uri
 import android.net.VpnService
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Download
@@ -66,7 +69,9 @@ private fun iconFor(section: AppSection): ImageVector = when (section) {
 @Composable
 fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     var section by rememberSaveable { mutableStateOf(AppSection.BROWSER) }
-    var route by rememberSaveable { mutableStateOf<String?>(null) }
+    var routePath by rememberSaveable { mutableStateOf("") }
+    val routes = remember(routePath) { routePath.split("|").filter { it.isNotEmpty() } }
+    val activeRoute = routes.lastOrNull()
     val snackbarHostState = remember { SnackbarHostState() }
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -113,11 +118,25 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    fun openSettingsRoute() {
-        route = "pengaturan"
+    fun navigateTo(next: String) {
+        if (activeRoute != next) {
+            routePath = (routes + next).joinToString("|")
+        }
+    }
+
+    fun navigateBack() {
+        if (routes.isNotEmpty()) {
+            routePath = routes.dropLast(1).joinToString("|")
+        }
+    }
+
+    BackHandler(enabled = activeRoute != null) {
+        navigateBack()
     }
 
     Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
             NavigationBar {
@@ -125,7 +144,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     NavigationBarItem(
                         selected = section == s,
                         onClick = {
-                            route = null
+                            routePath = ""
                             if (s == AppSection.HISTORY) viewModel.refreshHistory()
                             if (s == AppSection.DOWNLOADS) viewModel.refreshDownloads()
                             section = s
@@ -139,20 +158,17 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            val activeRoute = route
-            if (activeRoute == "translator") {
-                TranslatorScreen(
+            when (activeRoute) {
+                "translator" -> TranslatorScreen(
                     controller = viewModel.translatorController,
-                    onOpenAiSettings = { route = "ai-settings" },
-                    onBack = { route = null },
+                    onOpenAiSettings = { navigateTo("ai-settings") },
+                    onBack = { navigateBack() },
                 )
-            } else if (activeRoute == "ai-settings") {
-                AiSettingsScreen(
+                "ai-settings" -> AiSettingsScreen(
                     controller = viewModel.translatorController,
-                    onBack = { route = null },
+                    onBack = { navigateBack() },
                 )
-            } else if (activeRoute == "ublockdns" || activeRoute == "ublock") {
-                UblockDnsOnboardingScreen(
+                "ublockdns", "ublock" -> UblockDnsOnboardingScreen(
                     settings = viewModel.settings,
                     onSave = { url, enabled ->
                         viewModel.updateSettings(
@@ -165,10 +181,9 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
                         }
                     },
-                    onBack = { route = null },
+                    onBack = { navigateBack() },
                 )
-            } else if (activeRoute == "proxy") {
-                ProxyScreen(
+                "proxy" -> ProxyScreen(
                     proxies = viewModel.proxies,
                     activeProxyId = viewModel.settings.activeProxyId,
                     proxyEnabled = viewModel.settings.proxyEnabled,
@@ -176,46 +191,32 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     onToggleEnabled = { enabled -> viewModel.setProxyEnabled(enabled) },
                     onSave = { proxy -> viewModel.saveProxy(proxy) },
                     onDelete = { id -> viewModel.deleteProxy(id) },
-                    onBack = { route = null },
+                    onBack = { navigateBack() },
                     onSyncVpn = { handleVpnResolution(viewModel.syncVpn()) },
                     tester = viewModel.proxyTester,
                 )
-            } else if (activeRoute != null) {
-                Column(Modifier.fillMaxSize()) {
+                "pengaturan" -> Column(Modifier.fillMaxSize()) {
                     TopAppBar(
-                        title = {
-                            Text(
-                                when (activeRoute) {
-                                    "pengaturan" -> "Pengaturan Browser"
-                                    "ublock" -> "Adblock (uBlockDNS)"
-                                    "proxy" -> "Proxy"
-                                    else -> "Komik Browser"
-                                },
-                            )
-                        },
+                        title = { Text("Pengaturan Browser") },
                         navigationIcon = {
-                            IconButton(onClick = { route = null }) {
+                            IconButton(onClick = { navigateBack() }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
                             }
                         },
                     )
-                    when (activeRoute) {
-                        "pengaturan" -> SettingsRouteContent(
-                            viewModel = viewModel,
-                            showTitle = false,
-                            onOpenRoute = { route = it },
-                        )
-                        else -> RoutePlaceholder(activeRoute)
-                    }
+                    SettingsRouteContent(
+                        viewModel = viewModel,
+                        showTitle = false,
+                        onOpenRoute = { navigateTo(it) },
+                    )
                 }
-            } else {
-                when (section) {
+                null -> when (section) {
                     AppSection.BROWSER -> BrowserScreen(
                         controller = viewModel.browserController,
                         settings = viewModel.settings,
                         snackbarHostState = snackbarHostState,
                         onOpenTabPribadi = { viewModel.browserController.openTab(isPrivate = true) },
-                        onOpenSettings = { openSettingsRoute() },
+                        onOpenSettings = { navigateTo("pengaturan") },
                         onOpenHistory = {
                             viewModel.refreshHistory()
                             section = AppSection.HISTORY
@@ -224,7 +225,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             viewModel.refreshDownloads()
                             section = AppSection.DOWNLOADS
                         },
-                        onOpenTranslator = { route = "translator" },
+                        onOpenTranslator = { navigateTo("translator") },
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(
@@ -258,8 +259,19 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     AppSection.SETTINGS -> SettingsRouteContent(
                         viewModel = viewModel,
                         showTitle = true,
-                        onOpenRoute = { route = it },
+                        onOpenRoute = { navigateTo(it) },
                     )
+                }
+                else -> Column(Modifier.fillMaxSize()) {
+                    TopAppBar(
+                        title = { Text("Komik Browser") },
+                        navigationIcon = {
+                            IconButton(onClick = { navigateBack() }) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+                            }
+                        },
+                    )
+                    RoutePlaceholder(activeRoute)
                 }
             }
         }

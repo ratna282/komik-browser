@@ -4,6 +4,7 @@ build/
 local.properties
 .idea/
 *.iml
+*.keystore
 .kotlin/
 .superpowers/
 rust/browser_core/target/
