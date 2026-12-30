@@ -8,3 +8,4 @@ local.properties
 .kotlin/
 .superpowers/
 rust/browser_core/target/
+app/src/main/jniLibs/
