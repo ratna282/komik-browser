@@ -156,6 +156,7 @@ class PageTranslatorPanelTest {
 
         assertTrue(restored)
         compose.onNodeWithTag("page-translator-restore").assertDoesNotExist()
+        compose.onNodeWithTag("page-translator-result").assertDoesNotExist()
     }
 
     @Test fun textModeShowsLoadingWhileWaitingAndErrorOnFailure() {

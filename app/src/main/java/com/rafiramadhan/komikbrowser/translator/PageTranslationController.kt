@@ -80,7 +80,7 @@ class PageTranslationController(
     }
 
     fun restore() {
-        _state.update { it.copy(applied = false) }
+        _state.update { it.copy(applied = false, translations = null) }
     }
 
     fun onImages(images: List<PageImage>) {

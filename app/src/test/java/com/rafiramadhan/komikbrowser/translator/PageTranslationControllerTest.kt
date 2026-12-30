@@ -117,6 +117,7 @@ class PageTranslationControllerTest {
         assertTrue(controller.state.value.applied)
         controller.restore()
         assertFalse(controller.state.value.applied)
+        assertNull(controller.state.value.translations)
     }
 
     @Test fun translateTextSurfacesAiErrorAndAllMissingTranslationsError() = runTest {
