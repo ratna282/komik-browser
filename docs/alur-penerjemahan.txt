@@ -1,0 +1,422 @@
+ALUR DAN FUNGSI: PENERJEMAHAN HALAMAN (TEKS + GAMBAR KOMIK)
+Komik Browser (Android) — berdasarkan kode berjalan saat ini
+Tanggal verifikasi: test terarah hijau (PageTranslationControllerTest,
+PageImageBatchTest, PageTranslatorPanelTest, PageScriptsTest,
+PageTextChunkerTest, TranslationCacheTest, ImageSlicerTest,
+PromptParserTest, AiClientTest, TranslatorAutoGuardsTest)
+
+======================================================================
+1. KOMPONEN DAN FUNGSINYA
+======================================================================
+
+A. PageTranslatorPanel (ui/translator/PageTranslatorPanel.kt)
+   Panel bawah layar, dua bentuk:
+   - Terurai (penuh): judul "Terjemahkan halaman", tombol tutup,
+     switch Otomatis (tag page-translator-auto-toggle), segmented
+     mode Teks/Gambar/Semua (page-translator-mode-text/-image/-all),
+     chip .txt/Halaman teks + tema + zoom khusus halaman teks,
+     indikator loading, teks progres batch teks dan gambar, error,
+     hitungan blok/gambar, toggle Hanya Terlihat, tombol Batal batch
+     gambar, satu tombol utama Terjemahkan sesuai mode
+     (page-translator-translate), tombol Kembalikan teks asli
+     (page-translator-restore).
+   - Mini-bar (tag page-translator-mini-bar): status ringkas,
+     progres, error, Batal (saat batch gambar jalan), Kembalikan
+     asli, Perluas. Panel otomatis menciut ke bentuk ini begitu
+     terjemahan dimulai; hasil TIDAK ditampilkan sebagai daftar
+     di panel.
+   Panel tidak lagi menampilkan daftar pasangan teks, daftar hasil
+   gambar, daftar per-gambar, atau preview swafoto di panel.
+
+B. PageTranslationController (translator/PageTranslationController.kt)
+   Otak alur. State: mode (TEXT/IMAGE/ALL), textBlocks, translations,
+   applied, isPlainText + readerTheme/readerZoom, progres teks
+   (progressChunk/progressTotal), images + imageItems per gambar,
+   progres gambar (total/done/failed), visibleOnly, autoTranslate.
+   Dua job terpisah sejak perbaikan mode Semua:
+   - job teks (textJob + textVersion)
+   - job gambar (imageJob + imageVersion)
+   -> mode Semua menjalankan teks dan gambar bersamaan tanpa saling
+      membatalkan.
+   Pembatalan:
+   - invalidateText  : onTextBlocks, translateText dimulai, restore,
+                       openPanel, setMode.
+   - invalidateImage : onImages, batch gambar dimulai,
+                       selectImage, cancelImageBatch, restore,
+                       openPanel, setMode.
+   - invalidatePending (keduanya): openPanel, setMode, restore.
+
+C. PageScripts (translator/PageScripts.kt) — semua JavaScript halaman
+   - preparePlainTextScript(contentType)
+       Deteksi halaman teks polos: content-type text/plain ATAU body
+       hanya berisi satu <PRE> tanpa teks lain di luarnya. Paragraf
+       dipecah menjadi span[data-kb-tr] di dalam #kb-reader, teks asli
+       disimpan (__kbTrOriginal/__kbPlainOriginals). Bukan halaman
+       polos -> mengembalikan 'null'.
+   - parsePlainText(raw)
+       JSON array string -> List<String>; bukan array polos -> null.
+   - collectTextScript(reset = true)
+       Mengumpulkan blok teks halaman web biasa:
+       * reset=true: pulihkan dulu teks yang sudah pernah diganti
+         (__kbTrOriginal) dan hapus tanda lama.
+       * kandidat: h1-h6, p, li, blockquote, figcaption, td, th, dt,
+         dd, a, button, label, summary, legend + div/span daun.
+       * saring: harus terlihat, bukan di script/style/noscript/
+         textarea/pre/code, bukan di dalam overlay terjemahan atau
+         #kb-reader, dedupe ancestor/descendant, teks >= 2 karakter.
+       * per panggilan maks 80 blok dan total 8.000 karakter; elemen
+         yang sudah bertanda [data-kb-tr] dilewati, id yang diberikan
+         adalah indeks GLOBAL dokumen (stabil antar-panggilan paging).
+       * mengembalikan JSON array teks berikutnya (kosong = selesai).
+   - parseTextBlocks(raw): decode JSON array string -> List<String>.
+   - applyTranslationsScript(translations)
+       Untuk tiap [data-kb-tr=id], isi textContent = translations[id]
+       bila string tidak kosong. Inilah yang membuat hasil terlihat
+       langsung di halaman.
+   - restoreTextScript()
+       Kembalikan innerHTML asli dari __kbTrOriginal, hapus tanda.
+   - plainTextThemeScript(theme, zoomPercent)
+       Warna Default (#ffffff), Sepia (#f4ecd8), Gelap (#121212);
+       span reader 18px * zoom (dibatasi 50-300 di JS) serif.
+   - collectImagesScript()
+       * sumber: document.images + img[data-src|data-original|
+         data-lazy-src].
+       * resolusi URL: atribut lazy (data-src/data-original/
+         data-lazy-src) bila http/https, else currentSrc/src, else
+         srcset/data-srcset terbesar (skor w/x).
+       * saring: http/https saja, naturalWidth/Height >= 100,
+         dedupe per URL, elemen tanpa client rects dilewati;
+         tanda data-kb-img = indeks hasil.
+       * visible: rect gambar beririsan viewport (getBoundingClientRect
+         vs innerWidth/innerHeight).
+       * gambar blob:/data: difoto via canvas toDataURL (batas
+         4.000.000 piksel).
+       * batas total 150 gambar/halaman web.
+   - parseImages(raw)
+       Kompatibel format lama + field visible (default true bila
+       tidak ada). src non-http/https dan ukuran < 100 dibuang.
+   - applyImageOverlayScript(overlays)
+       Buat #kb-tr-overlay-root (position fixed, pointer-events none,
+       zIndex tertinggi). Untuk tiap blok (koordinat 0..1000) gambar
+       dicocokkan via data-kb-img (prioritas) atau src sama; posisi
+       dihitung dari getBoundingClientRect gambar. Render ulang pada
+       scroll, resize, dan ResizeObserver (requestAnimationFrame).
+       Cleanup lama selalu dijalankan dulu.
+   - removeImageOverlayScript()
+       Jalankan cleanup listener/observer, hapus root overlay.
+
+D. PageTextChunker (translator/PageTextChunker.kt)
+   Memecah daftar blok menjadi batch AI:
+   maks 40 blok DAN maks 3.500 karakter per chunk; indeks asli ikut
+   dibawa; satu blok yang lebih panjang dari batas masuk chunk
+   sendirian. Urutan dan indeks global dipertahankan.
+
+E. AiGateway / AiClient (translator/AiClient.kt, TranslationModels.kt)
+   Endpoint OpenAI-compatible (chat/completions), setting dari
+   AiSettings: baseUrl, apiKey, model, targetLanguage, styleInstruction.
+   - translatePageText(settings, blocks)
+       Prompt sistem terjemahan halaman + prompt pengguna bernomor
+       "[0] ... [1] ..."; hasil diparse ResponseParser
+       .parsePageTranslations -> List<String?> per id (id hilang di
+       JSON = null; id duplikat/lewat batas diabaikan).
+   - detectImageText(settings, bytes, mimeType, width, height)
+       Pesan multimodal: teks imageTextPrompt + image_url data URL
+       base64. Balasan diparse parseImageText -> ImageTextResult
+       (hasText, blocks). Implementasi default interface memetakan
+       ke translateImage lama agar fake lama tetap compile.
+   - translateImage (jalur lama, dipakai selectImage manual lama)
+   Error dipetakan ke AiException berbahasa Indonesia, mis.
+   "HTTP 401: invalid api key", "Respons model bukan JSON yang valid.",
+   "Gagal terhubung ...". Rahasia tidak pernah di-log.
+
+F. PromptBuilder + ResponseParser
+   (translator/PromptBuilder.kt, ResponseParser.kt)
+   - pageTextSystemPrompt: penerjemah + target bahasa + gaya bebas.
+   - pageTextUserPrompt: minta JSON {"translations":[...]}.
+   - imageTextSystemPrompt / imageTextPrompt(w,h):
+       minta HANYA JSON {"hasText":bool,"blocks":[{x1,y1,x2,y2,
+       original,translated}]}; koordinat bilangan bulat 0..1000
+       relatif gambar (lebar/tinggi disebut eksplisit).
+   - parseImage / parseImageText:
+       cari blok {..} pertama-akhir (toleran teks pengantar/fence),
+       validasi koordinat (clamp 0..1000, x1<x2, y1<y2), skip blok
+       tanpa terjemahan; parseImageText menerima translated kosong
+       dengan memakai original. hasText=false + blocks kosong =
+       hasil kosong SAH, bukan error.
+
+G. ImageSlicer (translator/ImageSlicer.kt)
+   - isTall: height > 2*lebar ATAU height > 2000.
+   - plan(w,h): gambar tidak tinggi -> satu slice penuh.
+     Tinggi -> slice vertikal: tinggi slice =
+     min(h, antara 800..1600, disesuaikan lebar*2), overlap antar
+     slice = 140px, penutup dari 0 sampai h penuh.
+   - crop(bitmap, slice): potong Bitmap sesuai slice.
+   - mergeInto/mergeBlocks: blok hasil deteksi per-slice (koordinat
+     piksel slice) dipetakan ke koordinat penuh 0..1000; blok yang
+     overlap >= 50% dengan yang sudah ada dibuang (dedupe wilayah
+     overlap antar-slice).
+
+H. ImageTextDetector / VisionImageTextDetector
+   (translator/ImageTextDetector.kt)
+   Interface deteksi teks gambar; implementasi vision mendelegasikan
+   ke gateway.detectImageText. Controller menerima detector yang
+   bisa diinjeksi (untuk test).
+
+I. PageImageLoader (translator/PageImageLoader.kt)
+   Unduh gambar halaman untuk deteksi:
+   - hanya http/https; host yang diblokir adblock -> AiException
+     "Gambar diblokir oleh pengaturan adblock."
+   - header Referer/User-Agent/Cookie dari tab diteruskan.
+   - fallback hotlink: HTTP 401/403/404 dengan Referer -> ulangi
+     sekali TANPA Referer (UA+Cookie tetap).
+   - maks 15 MB body (contentLength dan saat streaming).
+   - mime dari header Content-Type, fallback ekstensi URL.
+
+J. TranslationCache (translator/TranslationCache.kt)
+   - Kunci teks: hash(teks + bahasa target + gaya) — peka bahasa/gaya.
+   - Kunci gambar: hash(bytes) — per gambar penuh dan per slice.
+   - Memori LRU maks 200 entri; persisten maks 60 entri
+     (translation_cache_v1) via KeyValueStore; data rusak diabaikan.
+   - Blok gambar dipersist sebagai rect+original+translated.
+
+K. TxtFileReader + tab konten lokal
+   (browser/TxtFileReader.kt, LocalTextHtml)
+   - Baca file:// dan content:// maks 2 MB UTF-8, pesan error jelas.
+   - Tab konten lokal: HTML lokal berisi <pre> aman, judul = nama
+     file; dasar txt://lokal/<tabId> (BUKAN dibuka lewat omnibox).
+   - ACTION_VIEW/ACTION_SEND .txt di MainActivity ->
+     AppViewModel.openLocalTextTab. Halaman ini terdeteksi sebagai
+     halaman teks polos oleh ordinat yang sama (lihat C).
+
+======================================================================
+2. ALUR TEKS: DARI KLIK SAMPAI TERLIHAT DI HALAMAN
+======================================================================
+
+Buka panel (menu Terjemahkan / menu-translator):
+  BrowserScreen.openPageTranslator()
+    -> pageTranslator.openPanel()
+       (batalkan job lama; state reset; autoTranslate dibaca dari
+        pengaturan tersimpan)
+    -> collectForMode(mode saat ini) dan tandai tab asal
+       (translationOriginTabId = tab aktif)
+
+Collect teks (collectPageText):
+  1. preparePlainTextScript()
+       - hasil parsePlainText != null -> halaman polos:
+         onTextBlocks(plain, plainText=true), terapkan tema baca
+         yang berlaku. SELESAI (tidak lanjut langkah 2).
+       - null -> lanjut collect biasa.
+  2. collectTextScript(reset=true) -> batch pertama (maks 80).
+     Selama batch tidak kosong dan total < 2.000 blok:
+       collectTextScript(reset=false) -> batch berikutnya
+       (elemen bertanda dilewati, id global stabil).
+  3. Satu kali onTextBlocks(semua blok terkumpul)
+       (membatalkan job teks lama; translations/applied/progres
+        direset; flag halaman polos ikut disimpan).
+
+Tekan Terjemahkan (atau Otomatis menyala, lihat bagian 4):
+  controller.translateText()
+    -> blok kosong: error "Tidak ada teks di halaman."
+    -> per blok: cek TranslationCache
+         hit  -> langsung jadi translations (tanpa AI)
+         miss -> daftar missing
+    -> semua hit: translations selesai, applied=false. SELESAI.
+    -> ada missing: pecah missing saja dengan PageTextChunker
+       (indeks dipetakan kembali ke indeks asli), jalankan berurutan:
+         gateway.translatePageText(batch)
+           -> hasil per blok dimasukkan cache + accumulated
+           -> translations diperbarui, applied=false,
+              progressChunk bertambah    <-- hasil batch ini LANGSUNG
+              terlihat di halaman karena BrowserScreen menerapkan
+              setiap perubahan translations (langkah Penerapan).
+         -> batch error (AiException/Exception): error ditampilkan,
+            hasil batch sebelumnya TETAP tersimpan. SELESAI.
+         -> semua batch selesai tapi accumulated kosong:
+            error "Tidak ada teks yang diterjemahkan."
+    -> akhir: isLoading=false.
+
+Penerapan ke halaman (BrowserScreen):
+  LaunchedEffect(translations, applied, activeTab.id)
+    syarat: translations != null, belum applied, DAN tab aktif
+    adalah tab asal terjemahan (canApplyTranslationsOnTab).
+    -> bangun list penuh seukuran textBlocks (null di yang belum ada)
+    -> evaluate applyTranslationsScript(list)  [teks halaman berubah]
+    -> markApplied()
+  Panel Boleh tertutup: penerapan tidak lagi mensyaratkan panel
+  terbuka. Menutup panel tidak membatalkan job teks yang berjalan.
+
+Kembalikan asli (restore):
+  evaluate restoreTextScript() + removeImageOverlayScript()
+    -> controller.restore(): batalkan kedua job, translations=null,
+       applied=false, progres direset, item gambar kembali PENDING
+       tanpa blok. Flag Otomatis TIDAK ikut mati.
+
+Tema baca halaman polos:
+  Panel: chip .txt/Halaman teks + tombol Default/Sepia/Gelap
+  (txt-theme-*) dan zoom -/persen/+ (txt-zoom-out/label/in).
+  setReaderTheme menormalisasi ke default/sepia/dark;
+  setReaderZoom dibatasi 80..200 (%).
+  BrowserScreen menerapkan plainTextThemeScript setiap perubahan.
+
+======================================================================
+3. ALUR GAMBAR KOMIK: DETEKSI, SLICING, OVERLAY
+======================================================================
+
+Collect gambar (collectPageImages):
+  evaluate collectImagesScript() -> parseImages(raw)
+    -> controller.onImages(images): imageItems dibuat PENDING semua.
+
+Batch (translateVisibleImages / translateAllImages):
+  startImageBatch(onlyVisible):
+    -> tentukan target (semua, atau hanya yang visible bila toggle
+       Hanya Terlihat menyala). Kosong -> error
+       "Tidak ada gambar untuk diterjemahkan."
+    -> item target di-reset PENDING; progres = 0/total/0;
+       imageBatchRunning = true.
+    -> untuk tiap target BERURUTAN (satu per satu):
+         status item = TRANSLATING
+         withTimeoutOrNull(8000ms) { processImage(...) }
+           timeout -> status ERROR "Gambar dilewati: waktu habis."
+         hasil -> status item (DONE/NO_TEXT/ERROR + blocks/error),
+         progres done bertambah; status ERROR juga menambah failed.
+    -> selesai: imageBatchRunning=false.
+  Batal: cancelImageBatch() membatalkan job; item TRANSLATING
+  kembali PENDING; item lain apa adanya.
+
+processImage per gambar:
+  1. loader.load(src, referer=url tab, userAgent=WebView, cookie)
+     (fallback hotlink tanpa Referer pada 401/403/404).
+  2. Cache gambar penuh (hash bytes):
+       hit -> langsung DONE (atau NO_TEXT bila blok kosong).
+  3. Decode Bitmap; gagal -> AiException "Gambar tidak dapat dibaca."
+  4. slices = ImageSlicer.plan(lebar, tinggi).
+  5. Per slice:
+       crop -> JPEG 85 -> cek cache slice (hash bytes slice)
+       miss -> detector.detect(ai, bytesSlice, "image/jpeg",
+               lebarSlice, tinggiSlice)
+                 -> AiClient: prompt imageText + data URL gambar
+                 -> ResponseParser.parseImageText
+                 -> ImageTextResult(hasText, blocks 0..1000)
+       blocks slice -> ImageSlicer.mergeInto hasil gabungan
+       (koordinat penuh 0..1000, dedupe overlap >= 50%).
+  6. Gabungan disimpan ke cache gambar penuh.
+     Kosong -> NO_TEXT (bukan error); ada isi -> DONE.
+     Exception apa pun -> ERROR dengan pesan errornya.
+
+Overlay di halaman (BrowserScreen):
+  LaunchedEffect(imageItems, activeTab.id), hanya di tab asal:
+    item DONE -> PageImageOverlay(src, blocks, index)
+    -> evaluate applyImageOverlayScript(overlays)
+       (root #kb-tr-overlay-root fixed, pointer-events none; posisi
+        dari getBoundingClientRect; update saat scroll/resize/
+        ResizeObserver; cleanup saat diganti/dihapus).
+  Overlay TIDAK dihapus saat panel ditutup — hanya saat restore
+  atau saat tab asalnya dibuka kembali setelah reset navigasi
+  (cleanup root lama selalu jalan di panggilan apply berikutnya
+  pada WebView yang sama).
+
+selectImage (legacy): unduh satu gambar + gateway.translateImage
+(prompt lama) -> imageResult. UI panel saat ini tidak lagi
+menampilkan daftar/preview per gambar; jalur utama pengguna
+adalah batch di atas.
+
+======================================================================
+4. ALUR SWITCH OTOMATIS (page-translator-auto-toggle)
+======================================================================
+
+- Nilai: BrowserSettings.autoTranslatePages (tersimpan), dibaca
+  controller saat konstruksi dan setiap openPanel.
+  setAutoTranslate(on) menulis balik ke pengaturan. Hanya pengguna
+  yang bisa mematikannya; restore/ganti mode/buka panel tidak
+  pernah mematikannya (dipin test
+  autoTranslateStaysOnAcrossCyclesAndNewControllerInstances).
+- Pemicu jalannya terjemahan otomatis (maybeStartAutoTranslation,
+  dijaga canStartAutoTranslation: auto menyala DAN tidak sedang
+  loading teks DAN tidak sedang batch gambar):
+  a. Switch dinyalakan: kumpulkan ulang sesuai mode aktif, lalu
+     mulai. (Menyalakan di tengah batch yang sedang jalan tidak
+     me-restart apa pun — guard menolak.)
+  b. Panel dibuka: setelah collect selesai.
+  c. Mode diganti di panel: setelah collect mode baru selesai.
+  d. Toggle dimatikan di tengah collect: hasil collect TIDAK
+     jadi dijalankan (flag dicek ulang saat selesai).
+- Pindah halaman di tab yang sama (mis. chapter berikutnya):
+  keputusan shouldResetTranslationForNavigation:
+    tab sama + URL berubah + tab asal terjemahan
+      -> reset sambil mempertahankan mode + Hanya Terlihat +
+         Otomatis, panel tetap (mini bila sebelumnya mini),
+         tunggu halaman selesai (onPageFinished) atau jeda
+         900 ms untuk SPA, lalu collect + terjemah lagi otomatis.
+    tab berubah (termasuk tab popup iklan menjadi aktif)
+      -> TIDAK ada reset dan TIDAK ada pembatalan. Job yang sedang
+         berjalan diteruskan; penerapan hasil ditahan selama tab
+         asal tidak aktif, diterapkan lagi begitu kembali.
+    URL sama (reload tanpa perubahan) -> tidak ada apa-apa.
+- Mode Semua: teks dan gambar berjalan bersamaan (job terpisah);
+  Otomatis untuk mode Semua menjalankan keduanya sekaligus saat
+  collect selesai.
+
+======================================================================
+5. PEMBATALAN: KAPAN PROSES BERHENTI
+======================================================================
+
+  Kejadian                    | Teks | Gambar | Catatan
+  ----------------------------+------+--------+------------------------
+  openPanel (buka panel baru) | batal| batal  | state reset, auto tetap
+  setMode                     | batal| batal  | item TRANSLATING->PENDING
+  onTextBlocks/onImages baru  | teks | gambar | hanya jalurnya sendiri
+  restore                     | batal| batal  | teks asli dipulihkan
+  cancelImageBatch            | jalan| batal  | tombol Batal mini/panel
+  pindah tab (popup dsb.)     | jalan| jalan  | hasil ditahan s.d. kembali
+  navigasi tab sama           | reset| reset  | lanjut otomatis bila ON
+  timeout gambar 8 dtk        |  -   | item tsb| hanya gambar itu ERROR
+
+======================================================================
+6. BACAAN PANEL (STATE YANG TERLIHAT PENGGUNA)
+======================================================================
+
+- loading: LinearProgressIndicator selama job teks berjalan.
+- "Batch <chunk>/<total>": progres teks per chunk.
+- "Progres gambar: <done>/<total> (gagal <n>)": progres gambar.
+- Error (page-translator-error): teks error AI/jaringan terakhir;
+  hasil batch sebelumnya tetap terlihat di halaman.
+- Hitungan: "<n> blok teks terdeteksi." / "<n> gambar terdeteksi."
+- Kembalikan asli muncul bila translations ada atau ada gambar DONE.
+- Mini-bar: status ringkas diterjemahkan dari state yang sama.
+
+======================================================================
+7. BATASAN YANG DIKETAHUI (JUJUR)
+======================================================================
+
+- JS halaman dijalankan di WebView asli perangkat: paging collect
+  dan overlay diuji lewat token script + unit test, bukan WebView
+  nyata di mesin pengembangan ini.
+- Blok teks tertentu bisa luput bila: elemen tidak terlihat,
+  di dalam script/style/textarea/pre/code, teks di atribut
+  (placeholder/title/alt tidak dikumpulkan), atau di canvas.
+- Paging collect mengasumsikan elemen yang sudah bertanda tetap
+  ada di DOM di antara batch; situs yang me-render ulang node
+  di tengah collect bisa membuat id bertabrakan.
+- Timeout gambar adalah per gambar (termasuk semua slice-nya).
+- Satu controller dipakai bersama semua tab: memulai terjemahan
+  manual di tab lain menggantikan proses tab sebelumnya; tab asal
+  penerapan dijaga agar hasil tidak tertukar ke tab yang salah.
+
+======================================================================
+8. VERIFIKASI
+======================================================================
+
+Test terarah yang dijalankan hijau:
+PageTranslationControllerTest (batch >40 blok, batas karakter,
+parsial per batch, error batch kedua, cache hit/miss, batal saat
+restore/ganti mode, tema+zoom, persistensi Otomatis),
+PageImageBatchTest (batch >40 gambar, Hanya Terlihat, NO_TEXT,
+ERROR lalu lanjut, cancelBatch, timeout 8 dtk, cache gambar,
+ALL teks+gambar, slicing tinggi),
+PageTranslatorPanelTest (chips/tema/zoom .txt, mini-bar,
+switch Otomatis, tanpa daftar hasil),
+PageScriptsTest (token collect/plain/theme/overlay),
+PageTextChunkerTest, TranslationCacheTest (LRU + persist),
+ImageSlicerTest (plan/crop/merge/dedupe), PromptParserTest
+(prompt + parse deteksi gambar), AiClientTest (request deteksi),
+TranslatorAutoGuardsTest (keputusan navigasi + guard auto).
