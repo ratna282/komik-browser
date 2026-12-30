@@ -59,4 +59,5 @@ data class TranslatorUiState(
     val isTestingConnection: Boolean = false,
     val connectionMessage: String? = null,
     val connectionOk: Boolean = false,
+    val connectionLatencyMs: Long? = null,
 )

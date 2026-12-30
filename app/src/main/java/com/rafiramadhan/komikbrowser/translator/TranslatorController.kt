@@ -2,6 +2,7 @@ package com.rafiramadhan.komikbrowser.translator
 
 import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
+import com.rafiramadhan.komikbrowser.util.LatencyFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -14,6 +15,7 @@ class TranslatorController(
     private val scope: CoroutineScope,
     private val settingsStore: AppSettingsStore,
     private val gateway: AiGateway,
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
     private val _state = MutableStateFlow(TranslatorUiState(ai = settingsStore.load().ai))
     val state: StateFlow<TranslatorUiState> = _state.asStateFlow()
@@ -105,24 +107,41 @@ class TranslatorController(
                 isTestingConnection = true,
                 connectionMessage = null,
                 connectionOk = false,
+                connectionLatencyMs = null,
                 error = null,
             )
         }
         scope.launch {
+            val start = clockMs()
             try {
                 gateway.testConnection(settings)
+                val elapsed = (clockMs() - start).coerceAtLeast(0L)
                 _state.update {
-                    it.copy(connectionMessage = "Model terhubung.", connectionOk = true)
+                    it.copy(
+                        connectionMessage = "Model terhubung (${LatencyFormatter.formatLatencyMs(elapsed)}).",
+                        connectionOk = true,
+                        connectionLatencyMs = elapsed,
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: AiException) {
+                val elapsed = (clockMs() - start).coerceAtLeast(0L)
                 _state.update {
-                    it.copy(connectionMessage = e.message ?: GENERIC_ERROR, connectionOk = false)
+                    it.copy(
+                        connectionMessage = "${e.message ?: GENERIC_ERROR} (${LatencyFormatter.formatLatencyMs(elapsed)})",
+                        connectionOk = false,
+                        connectionLatencyMs = elapsed,
+                    )
                 }
             } catch (e: Exception) {
+                val elapsed = (clockMs() - start).coerceAtLeast(0L)
                 _state.update {
-                    it.copy(connectionMessage = e.message ?: GENERIC_ERROR, connectionOk = false)
+                    it.copy(
+                        connectionMessage = "${e.message ?: GENERIC_ERROR} (${LatencyFormatter.formatLatencyMs(elapsed)})",
+                        connectionOk = false,
+                        connectionLatencyMs = elapsed,
+                    )
                 }
             } finally {
                 _state.update { it.copy(isTestingConnection = false) }
@@ -131,7 +150,9 @@ class TranslatorController(
     }
 
     fun clearConnectionMessage() {
-        _state.update { it.copy(connectionMessage = null, connectionOk = false) }
+        _state.update {
+            it.copy(connectionMessage = null, connectionOk = false, connectionLatencyMs = null)
+        }
     }
 
     fun clearError() {

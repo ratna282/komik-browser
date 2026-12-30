@@ -143,7 +143,7 @@ class AiSettingsScreenTest {
         assertEquals("https://baru.test/v1", tested?.baseUrl)
         assertEquals("rahasia", tested?.apiKey)
         assertEquals("mimo-v2.5", tested?.model)
-        compose.onNodeWithText("Model terhubung.").assertExists()
+        compose.onNodeWithText("Model terhubung", substring = true).assertExists()
     }
 
     @Test fun testConnectionFailureShowsError() {
@@ -153,7 +153,7 @@ class AiSettingsScreenTest {
         compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
         compose.waitForIdle()
 
-        compose.onNodeWithText("HTTP 401: invalid api key").assertExists()
+        compose.onNodeWithText("HTTP 401: invalid api key", substring = true).assertExists()
     }
 
     @Test fun validationFailureClearsPreviousConnectionSuccess() {
@@ -161,14 +161,14 @@ class AiSettingsScreenTest {
 
         compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Model terhubung.").assertExists()
+        compose.onNodeWithText("Model terhubung", substring = true).assertExists()
 
         compose.onNodeWithTag("ai-model").performScrollTo().performTextReplacement("  ")
         compose.onNodeWithTag("ai-test-connection").performScrollTo().performClick()
         compose.waitForIdle()
 
         compose.onNodeWithText("Model wajib diisi.").assertExists()
-        compose.onNodeWithText("Model terhubung.").assertDoesNotExist()
+        compose.onNodeWithText("Model terhubung", substring = true).assertDoesNotExist()
     }
 
     @Test fun testConnectionRejectsBlankModelWithoutCallingGateway() {

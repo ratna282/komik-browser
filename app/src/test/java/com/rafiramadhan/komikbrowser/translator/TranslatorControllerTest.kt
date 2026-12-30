@@ -42,12 +42,15 @@ class TranslatorControllerTest {
         val modelsCalls = mutableListOf<Pair<String, String>>()
         val connectionCalls = mutableListOf<AiSettings>()
         var connectionError: Exception? = null
+        var connectionDelayMs = 0L
+        var onDelay: (Long) -> Unit = {}
         var controller: TranslatorController? = null
         var loadingDuringTextCall: Boolean? = null
         var loadingDuringImageCall: Boolean? = null
 
         override suspend fun testConnection(settings: AiSettings) {
             connectionCalls += settings
+            onDelay(connectionDelayMs)
             connectionError?.let { throw it }
         }
 
@@ -85,8 +88,13 @@ class TranslatorControllerTest {
     private val settingsStore = AppSettingsStore(store)
     private val gateway = FakeGateway()
 
+    private var now = 0L
+
     private fun TestScope.newController(): TranslatorController =
-        TranslatorController(this, settingsStore, gateway).also { gateway.controller = it }
+        TranslatorController(this, settingsStore, gateway, clockMs = { now }).also {
+            gateway.controller = it
+            gateway.onDelay = { delay -> now += delay }
+        }
 
     @Test fun translateTextTrimsInputAndShowsLoading() = runTest {
         gateway.textResult = "Hello"
@@ -215,22 +223,50 @@ class TranslatorControllerTest {
             styleInstruction = "",
         )
 
+        now = 0L
+        gateway.connectionDelayMs = 342L
         controller.testConnection(settings)
         advanceUntilIdle()
 
         assertEquals(listOf(settings), gateway.connectionCalls)
         assertTrue(controller.state.value.connectionOk)
-        assertEquals("Model terhubung.", controller.state.value.connectionMessage)
+        assertEquals("Model terhubung (342 ms).", controller.state.value.connectionMessage)
+        assertEquals(342L, controller.state.value.connectionLatencyMs)
         assertFalse(controller.state.value.isTestingConnection)
         assertNull(controller.state.value.error)
 
+        now = 0L
         gateway.connectionError = AiException("HTTP 401: invalid api key")
+        gateway.connectionDelayMs = 185L
         controller.testConnection(settings.copy(apiKey = "salah"))
         advanceUntilIdle()
 
         assertFalse(controller.state.value.connectionOk)
-        assertEquals("HTTP 401: invalid api key", controller.state.value.connectionMessage)
+        assertEquals("HTTP 401: invalid api key (185 ms)", controller.state.value.connectionMessage)
+        assertEquals(185L, controller.state.value.connectionLatencyMs)
         assertFalse(controller.state.value.isTestingConnection)
+    }
+
+    @Test fun connectionLatencyUsesSecondsFormatAndResetsOnClearAndRetest() = runTest {
+        val controller = newController()
+        val settings = AiSettings(baseUrl = "https://ai.test/v1", apiKey = "rahasia", model = "plan")
+        now = 0L
+        gateway.connectionDelayMs = 1250L
+
+        controller.testConnection(settings)
+        advanceUntilIdle()
+        assertEquals("Model terhubung (1,25 dtk).", controller.state.value.connectionMessage)
+
+        controller.clearConnectionMessage()
+        assertNull(controller.state.value.connectionMessage)
+        assertNull(controller.state.value.connectionLatencyMs)
+
+        now = 0L
+        gateway.connectionDelayMs = 10L
+        controller.testConnection(settings)
+        advanceUntilIdle()
+        assertEquals("Model terhubung (10 ms).", controller.state.value.connectionMessage)
+        assertEquals(10L, controller.state.value.connectionLatencyMs)
     }
 
     @Test fun updateAiSettingsPersistsAndKeepsOtherSettings() = runTest {
