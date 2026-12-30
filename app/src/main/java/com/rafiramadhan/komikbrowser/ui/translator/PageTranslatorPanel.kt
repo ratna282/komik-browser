@@ -33,7 +33,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.translator.ImageItemStatus
-import com.rafiramadhan.komikbrowser.translator.PageImage
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
 import com.rafiramadhan.komikbrowser.translator.PageTranslationState
@@ -54,11 +53,6 @@ fun PageTranslatorPanel(
     onToggleVisibleOnly: (Boolean) -> Unit = {},
     collapsed: Boolean = false,
     onToggleCollapsed: (Boolean) -> Unit = {},
-    // Legacy callbacks kept only until BrowserScreen wiring is updated.
-    onTranslateText: () -> Unit = {},
-    onSelectImage: (PageImage) -> Unit = {},
-    onTranslateImageVisible: () -> Unit = {},
-    onTranslateAllImages: () -> Unit = {},
 ) {
     val state by controller.state.collectAsState()
 

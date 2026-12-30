@@ -152,6 +152,7 @@ fun BrowserScreen(
     var showTabs by rememberSaveable { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var showPageTranslator by rememberSaveable { mutableStateOf(false) }
+    var translatorCollapsed by rememberSaveable { mutableStateOf(false) }
     var omniboxFocused by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
     var findState by remember { mutableStateOf(FindInPageState()) }
@@ -232,9 +233,8 @@ fun BrowserScreen(
 
     fun closePageTranslator() {
         if (!showPageTranslator) return
-        activeWebView()?.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
-        pageTranslator.cancelImageBatch()
         showPageTranslator = false
+        translatorCollapsed = false
     }
 
     LaunchedEffect(activeTab?.id, activeTab?.url, activeTab?.content) {
@@ -242,6 +242,7 @@ fun BrowserScreen(
         address = if (tab?.content != null) tab.title else tab?.url.orEmpty()
         if (showPageTranslator) {
             showPageTranslator = false
+            translatorCollapsed = false
             pageTranslator.openPanel()
         }
     }
@@ -333,10 +334,11 @@ fun BrowserScreen(
         activeWebView()?.evaluateJavascript(PageScripts.plainTextThemeScript(theme, zoom)) { }
     }
 
-    fun collectPageText() {
+    fun collectPageText(onCollected: () -> Unit = {}) {
         val view = activeWebView()
         if (view == null) {
             pageTranslator.onTextBlocks(emptyList())
+            onCollected()
             return
         }
         view.evaluateJavascript(PageScripts.preparePlainTextScript()) { raw ->
@@ -345,42 +347,108 @@ fun BrowserScreen(
                 pageTranslator.onTextBlocks(plain, plainText = true)
                 val current = pageTranslator.state.value
                 applyReaderTheme(current.readerTheme, current.readerZoom)
+                onCollected()
             } else {
-                view.evaluateJavascript(PageScripts.collectTextScript()) { textRaw ->
-                    pageTranslator.onTextBlocks(PageScripts.parseTextBlocks(textRaw))
+                val collected = mutableListOf<String>()
+                fun fetchNext(reset: Boolean) {
+                    view.evaluateJavascript(PageScripts.collectTextScript(reset = reset)) { batchRaw ->
+                        val batch = PageScripts.parseTextBlocks(batchRaw)
+                        collected += batch
+                        if (batch.isNotEmpty() && collected.size < MAX_COLLECTED_TEXT_BLOCKS) {
+                            fetchNext(reset = false)
+                        } else {
+                            pageTranslator.onTextBlocks(collected.toList())
+                            onCollected()
+                        }
+                    }
+                }
+                fetchNext(reset = true)
+            }
+        }
+    }
+
+    fun collectPageImages(onCollected: () -> Unit = {}) {
+        val view = activeWebView()
+        if (view == null) {
+            pageTranslator.onImages(emptyList())
+            onCollected()
+            return
+        }
+        view.evaluateJavascript(PageScripts.collectImagesScript()) { raw ->
+            pageTranslator.onImages(PageScripts.parseImages(raw))
+            onCollected()
+        }
+    }
+
+    fun collectForMode(mode: PageTranslationMode, onCollected: () -> Unit = {}) {
+        when (mode) {
+            PageTranslationMode.TEXT -> collectPageText(onCollected)
+            PageTranslationMode.IMAGE -> collectPageImages(onCollected)
+            PageTranslationMode.ALL -> collectPageText { collectPageImages(onCollected) }
+        }
+    }
+
+    fun translateImagesFromPanel(onlyVisible: Boolean) {
+        val view = activeWebView()
+        val cookie = runCatching {
+            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
+        }.getOrNull()
+        if (onlyVisible) {
+            pageTranslator.translateVisibleImages(
+                referer = activeTab?.url,
+                userAgent = view?.settings?.userAgentString,
+                cookie = cookie,
+            )
+        } else {
+            pageTranslator.translateAllImages(
+                referer = activeTab?.url,
+                userAgent = view?.settings?.userAgentString,
+                cookie = cookie,
+            )
+        }
+    }
+
+    fun startTranslationForCurrentMode() {
+        val state = pageTranslator.state.value
+        when (state.mode) {
+            PageTranslationMode.TEXT -> {
+                if (state.textBlocks.isNotEmpty() && !state.isLoading) {
+                    pageTranslator.translateText()
+                }
+            }
+            PageTranslationMode.IMAGE -> {
+                if (state.images.isNotEmpty() && !state.imageBatchRunning) {
+                    translateImagesFromPanel(state.visibleOnly)
+                }
+            }
+            PageTranslationMode.ALL -> {
+                if (state.textBlocks.isNotEmpty() && !state.isLoading) {
+                    pageTranslator.translateText()
+                }
+                if (state.images.isNotEmpty() && !state.imageBatchRunning) {
+                    translateImagesFromPanel(state.visibleOnly)
                 }
             }
         }
     }
 
-    fun collectPageImages() {
-        val view = activeWebView()
-        if (view == null) {
-            pageTranslator.onImages(emptyList())
-            return
-        }
-        view.evaluateJavascript(PageScripts.collectImagesScript()) { raw ->
-            pageTranslator.onImages(PageScripts.parseImages(raw))
-        }
+    fun maybeStartAutoTranslation() {
+        if (!pageTranslator.state.value.autoTranslate) return
+        translatorCollapsed = true
+        startTranslationForCurrentMode()
     }
 
     fun openPageTranslator() {
         menuOpen = false
         pageTranslator.openPanel()
         showPageTranslator = true
-        collectPageText()
+        translatorCollapsed = false
+        collectForMode(pageTranslator.state.value.mode) { maybeStartAutoTranslation() }
     }
 
     fun changePageMode(mode: PageTranslationMode) {
         pageTranslator.setMode(mode)
-        when (mode) {
-            PageTranslationMode.TEXT -> collectPageText()
-            PageTranslationMode.IMAGE -> collectPageImages()
-            PageTranslationMode.ALL -> {
-                collectPageText()
-                collectPageImages()
-            }
-        }
+        collectForMode(mode) { maybeStartAutoTranslation() }
     }
 
     val backInputs = BackInputs(
@@ -412,7 +480,7 @@ fun BrowserScreen(
 
     LaunchedEffect(pageState.translations, pageState.applied, activeTab?.id) {
         val translations = pageState.translations
-        if (showPageTranslator && translations != null && !pageState.applied) {
+        if (translations != null && !pageState.applied) {
             val filled = MutableList<String?>(pageState.textBlocks.size) { null }
             translations.forEach { item ->
                 if (item.index in filled.indices) filled[item.index] = item.translated
@@ -881,7 +949,10 @@ fun BrowserScreen(
                 PageTranslatorPanel(
                     controller = pageTranslator,
                     onClose = { closePageTranslator() },
-                    onTranslateText = { pageTranslator.translateText() },
+                    onTranslatePrimary = {
+                        translatorCollapsed = true
+                        startTranslationForCurrentMode()
+                    },
                     onRestore = {
                         activeWebView()?.evaluateJavascript(PageScripts.restoreTextScript()) { }
                         activeWebView()?.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
@@ -897,43 +968,20 @@ fun BrowserScreen(
                         val current = pageTranslator.state.value
                         applyReaderTheme(current.readerTheme, current.readerZoom)
                     },
-                    onSelectImage = { image ->
-                        val view = activeWebView()
-                        val cookie = runCatching {
-                            CookieManager.getInstance().getCookie(image.src)
-                        }.getOrNull()
-                        pageTranslator.selectImage(
-                            image = image,
-                            referer = activeTab?.url,
-                            userAgent = view?.settings?.userAgentString,
-                            cookie = cookie,
-                        )
-                    },
                     onModeChange = { changePageMode(it) },
-                    onTranslateImageVisible = {
-                        val view = activeWebView()
-                        val cookie = runCatching {
-                            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
-                        }.getOrNull()
-                        pageTranslator.translateVisibleImages(
-                            referer = activeTab?.url,
-                            userAgent = view?.settings?.userAgentString,
-                            cookie = cookie,
-                        )
-                    },
-                    onTranslateAllImages = {
-                        val view = activeWebView()
-                        val cookie = runCatching {
-                            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
-                        }.getOrNull()
-                        pageTranslator.translateAllImages(
-                            referer = activeTab?.url,
-                            userAgent = view?.settings?.userAgentString,
-                            cookie = cookie,
-                        )
+                    onAutoToggleChange = { on ->
+                        pageTranslator.setAutoTranslate(on)
+                        if (on) {
+                            translatorCollapsed = true
+                            collectForMode(pageTranslator.state.value.mode) {
+                                startTranslationForCurrentMode()
+                            }
+                        }
                     },
                     onCancelImageBatch = { pageTranslator.cancelImageBatch() },
                     onToggleVisibleOnly = { pageTranslator.setVisibleOnly(it) },
+                    collapsed = translatorCollapsed,
+                    onToggleCollapsed = { translatorCollapsed = it },
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
@@ -1042,6 +1090,8 @@ private fun TabChip(
         }
     }
 }
+
+private const val MAX_COLLECTED_TEXT_BLOCKS = 2000
 
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
