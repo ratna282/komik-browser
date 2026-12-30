@@ -65,7 +65,7 @@ dependencies {
 }
 
 val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
-    workingDir = file("..")
+    workingDir = file("../rust/browser_core")
     val cargoHome = System.getenv("CARGO_HOME") ?: File(System.getProperty("user.home"), ".cargo").absolutePath
     val cargoExe = File(cargoHome, "bin/cargo.exe").takeIf { it.isFile }
         ?: File(cargoHome, "bin/cargo").takeIf { it.isFile }
@@ -76,9 +76,8 @@ val cargoNdkBuild = tasks.register<Exec>("cargoNdkBuild") {
         "-t", "arm64-v8a",
         "-t", "armeabi-v7a",
         "-t", "x86_64",
-        "-o", "app/src/main/jniLibs",
+        "-o", "../../app/src/main/jniLibs",
         "build", "--release",
-        "--manifest-path", "rust/browser_core/Cargo.toml",
     )
     val sdkDir = System.getenv("ANDROID_HOME")?.let(::File)
         ?: System.getenv("ANDROID_SDK_ROOT")?.let(::File)
