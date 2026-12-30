@@ -1,0 +1,259 @@
+ALUR DAN FUNGSI: PEMBLOKIRAN PELACAK & IKLAN + DNS ADBLOCK
+Komik Browser (Android) — berdasarkan kode berjalan saat ini
+Tanggal verifikasi: test terarah hijau (BuiltInBlocklistTest,
+AdblockDnsControllerTest, DnsAdblockStorageTest, DohDnsResolverTest,
+DohPresetsTest, InternalDnsFetchClientTest, AdblockDnsSettingsScreenTest,
+VpnModeResolverTest, UblockDnsPolicyTest, PageImageLoaderTest)
+
+======================================================================
+1. KOMPONEN DAN FUNGSINYA
+======================================================================
+
+A. BuiltInBlocklist (adblock/BuiltInBlocklist.kt)
+   - Daftar host iklan/pelacak bawaan aplikasi (bukan editan pengguna).
+   - Dua tingkat:
+     * normalHosts    : host iklan inti (doubleclick.net,
+                        googlesyndication.com, criteo, taboola, outbrain,
+                        amazon-adsystem.com, pubmatic, rubiconproject,
+                        openx, media.net, dsb.)
+     * aggressiveHosts: analytics/pelacak yang dikenal luas
+                        (google-analytics.com, googletagmanager.com,
+                        connect.facebook.net, hotjar, segment, mixpanel,
+                        amplitude, scorecardresearch, quantcast, dsb.)
+   - isBlockedHost(host, mode):
+     * host dinormalisasi (huruf kecil, tanpa titik akhir).
+     * cocok bila host == entri atau berakhiran ".<entri>"
+       (subdomain ikut terblokir; lookalike seperti
+        notdoubleclick.net TIDAK terblokir).
+     * NORMAL    : hanya normalHosts.
+     * AGRESIF   : normalHosts + aggressiveHosts + host yang salah satu
+                   labelnya termasuk {ads, adservice, adserving,
+                   analytics, tracking}.
+     * NONAKTIF  : tidak pernah memblokir apa pun.
+
+B. AdblockDnsController (adblock/AdblockDnsController.kt)
+   - validateDohUrl(raw)
+       Menolak: kosong, tls://, udp://, quic://, tcp://, selain https://,
+       host berbentuk IP literal, dan localhost.
+       Pesan error dalam Bahasa Indonesia.
+   - testDns(rawUrl)
+       Query contoh (example.com) lewat resolver; sukses ->
+       "DNS terhubung (<latensi>)." Gagal -> pesan error + latensi.
+       Error sertifikat SSL dibedakan pesannya (lihat E).
+   - save(rawUrl, enabled, strictMode) / saveAndUse(rawUrl, strictMode)
+       Validasi -> simpan config (dohUrl, enabled, strictMode,
+       trackerBlockingMode) -> state diperbarui. Gagal validasi ->
+       config lama tidak berubah.
+   - setEnabled(on)
+       Menyalakan adblock wajib URL terisi dan valid, selain itu ditolak.
+   - setStrictMode(on)
+       Strict = fail-closed: host yang query DNS-nya gagal tetap diblokir.
+   - setTrackerBlockingMode(mode)
+       Menyimpan mode Normal/Agresif/Nonaktif (persisten).
+   - isHostBlocked(host, pageHost?)  <-- inti keputusan, sinkron
+       Urutan persis:
+       1. host kosong / localhost / 127.0.0.1 / ::1        -> tidak blokir
+       2. halaman (pageHost) ada di whitelist situs        -> tidak blokir
+       3. host di whitelist, atau host bypass
+          (localhost, host DoH itu sendiri, host endpoint AI)
+                                                            -> tidak blokir
+       4. mode pelacak != Nonaktif DAN host ada di
+          BuiltInBlocklist(mode)                           -> BLOKIR
+          (berlaku walau DNS adblock utama mati)
+       5. DNS adblock mati (enabled=false)                 -> tidak blokir
+       6. cache resolver punya jawaban untuk host          -> ikut jawaban
+          (blocked=true pada NXDOMAIN / sinkhole 0.0.0.0 / :: /
+           tidak ada alamat usable)
+       7. strict mode DAN host pernah gagal query          -> BLOKIR
+       8. selain itu: tidak blokir sekarang, tapi picu
+          warmHost() (langkah C) dan kembalikan false.
+   - resolveHost(host) (suspend, satu-satunya jalur query nyata)
+       * enabled mati / bypass / whitelist -> null (tidak query).
+       * sukses  -> failedHosts dibersihkan, dnsHealthy=true.
+       * gagal + strict     -> host dicatat failedHosts, hasil blocked.
+       * gagal + non-strict -> dnsHealthy=false, peringatan
+         "DNS Adblock gagal: ..." (fail-open, iklan bisa lolos).
+   - warmHost(host)
+       Query latar belakang per host yang belum dikenal, anti dobel
+       (pendingHosts). Hasilnya masuk cache resolver sehingga
+       pemeriksaan sinkron berikutnya bisa memblokir.
+   - shouldBlockSync(host, pageHost) = isHostBlocked(...) persis sama.
+   - onRequestBlocked()
+       Menambah penghitung blokir persisten (storage).
+   - toggleSiteWhitelist(host) / isWhitelisted(host)
+       Whitelist per situs (subdomain ikut); dipakai dari menu browser.
+
+C. DohDnsResolver (adblock/DohDnsResolver.kt)
+   - lookup(dohUrl, host):
+       1. Cek cache TTL lebih dulu (per host, huruf kecil).
+       2. Wire-format dulu: POST application/dns-message ke URL apa
+          adanya (path profil uBlockDNS dipertahankan), Accept
+          application/dns-message. Ini format yang diterima
+          https://my.ublockdns.com/<id>; format json di sana dibalas 404.
+       3. Parse wire: header (rcode), lewati question, baca answer
+          (termasuk nama terkompresi/pointer), kumpulkan A/AAAA.
+          Blocked bila rcode NXDOMAIN, jawaban kosong/tidak usable,
+          atau alamat sinkhole (0.0.0.0 / ::).
+       4. Fallback dns-json bila wire gagal (HTTP error, content-type
+          bukan dns-message, body tidak terparse, IOException):
+          GET ?name=<host>&type=A dengan Accept application/dns-json,
+          parse JSON (Status/Answer/TTL/data) dengan aturan sama.
+       5. Hasil sukses disimpan di cache sampai TTL smallest answer.
+   - Error yang dilaporkan: "Server DNS membalas HTTP <kode>.",
+     "Respons DNS tidak valid.", "Gagal menghubungi server DNS.",
+     khusus SSL: "Sertifikat SSL server DNS tidak valid. Periksa
+     tanggal dan jam perangkat.", khusus timeout:
+     "Server DNS kehabisan waktu. Coba lagi sebentar."
+   - DohPresets (adblock/DohPresets.kt): Google
+     (dns.google/dns-query), Cloudflare (cloudflare-dns.com/dns-query),
+     Quad9 (dns.quad9.net/dns-query). Pilihan Kustom = URL bebas
+     (termasuk profil uBlockDNS).
+
+D. Penyimpanan (adblock/DnsAdblockStorage.kt)
+   - Kunci: adblock_config_v1 (dohUrl, enabled, strictMode,
+     trackerBlockingMode), adblock_whitelist_v1 (daftar host),
+     adblock_blocked_count_v1 (penghitung).
+   - Data lama: kunci filterText/filterUrls diabaikan; boolean lama
+     trackerBlockingEnabled dimigrasi (true->Normal, false->Nonaktif).
+   - Terpisah dari BrowserSettings (browser_settings_v1) yang dipakai
+     jalur VPN; KomikBrowserApp menyalin URL+enabled ke sana saat
+     pengguna menyimpan dari layar Adblock browser.
+
+E. Pesan error koneksi (dohConnectionErrorMessage)
+   - SSLException       -> pesan sertifikat di atas.
+   - SocketTimeout       -> pesan kehabisan waktu.
+   - IOException lain    -> "Gagal menghubungi server DNS."
+
+======================================================================
+2. ALUR PRAKTIS DI BROWSER (per request)
+======================================================================
+
+Seleksi URL oleh pengguna / klik tautan (shouldOverrideUrlLoading):
+  host tujuan -> isHostBlocked(host)
+    -> terblokir: navigasi dibatalkan, pesan
+       "Situs diblokir oleh pengaturan adblock."
+    -> tidak: WebView melanjutkan navigasi normal.
+
+Setiap request WebView (shouldInterceptRequest), urutan persis:
+  1. Host == host halaman utama (main frame):
+       isHostBlocked(host)?  ya -> 204 kosong (halaman tidak dimuat)
+                             tidak -> lanjut langkah 3.
+  2. Subresource: shouldBlockSync(host, pageHost)?
+       ya -> counter++, balas 204 No Content (request dibatalkan
+             secara bersih, halaman tetap jalan).
+  3. DNS Internal Browser (hanya bila switch nyala, fetcher ada,
+     dan URL DoH valid):
+       - Hanya GET http/https; selain GET -> jalur WebView normal.
+       - Request berheader Range -> jalur normal.
+       - Host adalah IP literal -> jalur normal.
+       - Resolve host via DohDnsResolver:
+           blocked (NXDOMAIN/sinkhole) -> balas 204.
+           gagal/timeout (15 dtk)      -> jalur normal (fallback).
+       - Ambil konten dengan OkHttp yang DNS-nya di-pin ke IP hasil
+         resolve (SNI/sertifikat tetap hostname asli; header halaman
+         diteruskan, Cookie ditambah dari CookieManager bila belum ada;
+         redirect diikuti OkHttp).
+       - Body dibuffer maks 10 MB; lebih besar -> jalur normal.
+       - Hasil -> WebResourceResponse ke WebView.
+     Switch mati / syarat tidak terpenuhi -> jalur WebView normal
+     (resolver sistem), tanpa perubahan perilaku lama.
+
+Gambar halaman (PageImageLoader, untuk terjemahan gambar):
+  hostBlocker = isHostBlocked(host); terblokir ->
+  AiException "Gambar diblokir oleh pengaturan adblock."
+
+Konsekuensi warm-up (disengaja, bukan bug):
+  Pemeriksaan sinkron tidak bisa menunggu jawaban DNS. Host yang
+  belum dikenal pada pemuatan pertama diloloskan sambil query-nya
+  berjalan di background; setelah jawaban masuk cache, pemuatan
+  berikutnya langsung terblokir. Daftar bawaan (langkah 4 di B)
+  tidak menunggu DNS sama sekali.
+
+======================================================================
+3. ALUR DNS DELIMA: LAYAR PENGATURAN -> VPN
+======================================================================
+
+Layar "Adblock & DNS (browser)" (AdblockDnsSettingsScreen):
+  - Pilih DNS langsung: Google / Cloudflare / Quad9 / Kustom.
+    Preset mengisi field URL; Kustom mengosongkan untuk ketik manual.
+  - Tes DNS / Simpan / Simpan & Gunakan
+      -> controller.testDns / save / saveAndUse
+      -> sukses: callback onApplyDns(url, enabled) ke KomikBrowserApp
+      -> BrowserSettings.dohUrl + adblockEnabled diperbarui
+      -> syncVpn() (dialog izin VPN pertama kali bila perlu).
+  - Toggle "Gunakan sebagai DNS Adblock" -> setEnabled + onApplyDns.
+  - Segmented pelacak Normal/Agresif/Nonaktif -> setTrackerBlockingMode.
+  - Toggle "DNS Internal Browser" -> BrowserSettings.internalDnsEnabled.
+  - Toggle Strict -> setStrictMode.
+
+Kebijakan URL jalur VPN (vpn/UblockDnsPolicy.kt):
+  Diterima: host *.ublockdns.com (termasuk my.ublockdns.com/<id>)
+  DAN host preset DohPresets; wajib https. Host asing lain ditolak
+  (pesan: "DoH URL harus https dari ublockdns.com, Google,
+  Cloudflare, atau Quad9.").
+
+VpnModeResolver (settings + proxy):
+  - proxy aktif      -> FULL (tetap pakai dohUrl pengguna bila valid,
+                        fallback Cloudflare bila tidak).
+  - adblock aktif + URL valid, tanpa proxy -> DNS_ONLY.
+  - selainnya        -> Stop.
+
+BrowserVpnService (establish):
+  - DNS_ONLY: DNS server sistem = 10.111.222.2, route hanya
+    10.111.222.2/32 ke TUN. Traffic selain DNS tidak masuk tunnel.
+  - FULL: route default IPv4+IPv6 ke TUN (diteruskan smoltcp+proxy
+    di core Rust).
+
+Core Rust (browser_core):
+  - dns_only: baca paket TUN, jawab query UDP/53 lewat DoH
+    (doh::post_query). Kegagalan DoH -> SERVFAIL untuk query itu.
+    Client DoH dibuat lewat doh::client_for yang men-pin hostname
+    provider ke IP bootstrap (Google 8.8.8.8, Cloudflare 1.1.1.1,
+    Quad9 9.9.9.9; host lain via query UDP langsung ke 1.1.1.1 lalu
+    8.8.8.8) agar resolusi hostname tidak berputar lewat TUN sendiri.
+  - full: stack smoltcp meneruskan semua traffic lewat proxy;
+    DoH dipakai untuk DNS dengan client yang sama.
+  - validate (layar onboarding VPN): POST wire ke URL, balas hanya
+    bila Response/NoError; memakai client_for yang sama.
+
+======================================================================
+4. MODE PEMBLOKIRAN PELACAK & IKLAN (RINGKASAN)
+======================================================================
+
+  Mode      | Bawaan dinilai | DNS profil | Catatan
+  ----------+----------------+------------+-----------------------------
+  Normal    | host iklan inti| bila enabled| default untuk config baru
+  Agresif   | Normal + tracker| bila enabled| termasuk heuristik label
+            | + heuristik    |             | ads/analytics/tracking
+  Nonaktif  | tidak ada      | bila enabled| hanya DNS profil yang blokir
+
+Urutan selalu: whitelist/bypass menang atas semua mode.
+Penghitung "Iklan diblokir" hanya bertambah untuk subresource yang
+dipotong di shouldInterceptRequest.
+
+======================================================================
+5. BATASAN YANG DIKETAHUI (JUJUR)
+======================================================================
+
+- WebView tidak punya API resolver internal: DNS Internal Browser
+  hanya mengambil alih GET yang diintercept. POST, WebSocket,
+  service worker, dan media Range tetap resolver sistem.
+- Chrome Secure DNS asli tidak bisa ditiru 1:1 di WebView.
+- Pemuatan pertama host yang belum dikenal bisa meloloskan iklan
+  sekali (warm-up), kecuali host daftar bawaan.
+- Aplikasi lain yang memakai DNS-over-HTTPS/DoT sendiri (mis. Chrome
+  dengan Secure DNS menyala) tidak melewati resolver sistem/VPN
+  untuk query-nya.
+- Cert SSL tidak valid pada Tes DNS umumnya berarti jam perangkat
+  salah atau trust store WebView usang, bukan sertifikat servernya.
+
+======================================================================
+6. VERIFIKASI
+======================================================================
+
+Test terarah yang dijalankan hijau:
+BuiltInBlocklistTest, AdblockDnsControllerTest,
+DnsAdblockStorageTest, DohDnsResolverTest, DohPresetsTest,
+InternalDnsFetchClientTest, AdblockDnsSettingsScreenTest,
+VpnModeResolverTest, UblockDnsPolicyTest, PageImageLoaderTest.
+Build Rust diverifikasi oleh CI GitHub (cargo-ndk), bukan lokal.
