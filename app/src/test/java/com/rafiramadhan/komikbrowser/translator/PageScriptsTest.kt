@@ -167,6 +167,20 @@ class PageScriptsTest {
         assertTrue(script.contains("data-kb-img") || script.contains("document.images"))
     }
 
+    @Test fun collectTextScriptPagingSkipsMarkedAndExpandsSelector() {
+        val first = PageScripts.collectTextScript()
+        assertTrue(first.contains("a,button,label,summary,legend"))
+        assertTrue(first.contains("data-kb-tr"))
+        assertTrue(first.contains("kb-tr-overlay-root"))
+        assertTrue(first.contains("kb-reader"))
+        assertTrue(first.contains("var doReset = true"))
+
+        val next = PageScripts.collectTextScript(reset = false)
+        assertTrue(next.contains("getAttribute('data-kb-tr')"))
+        assertTrue(next.contains("var doReset = false"))
+        assertTrue(next.contains("80"))
+    }
+
     @Test fun removeImageOverlayScriptRemovesRootAndCleanup() {
         val script = PageScripts.removeImageOverlayScript()
         assertTrue(script.contains("kb-tr-overlay-root"))

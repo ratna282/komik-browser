@@ -5,19 +5,23 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 object PageScripts {
-    fun collectTextScript(): String = """
+    fun collectTextScript(reset: Boolean = true): String = """
         (function() {
           try {
-            var saved = window.__kbTrOriginal || {};
-            Object.keys(saved).forEach(function(id) {
-              var old = document.querySelector('[data-kb-tr="' + id + '"]');
-              if (old) {
-                old.innerHTML = saved[id];
-                old.removeAttribute('data-kb-tr');
-              }
-            });
-            window.__kbTrOriginal = {};
-            var selector = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,th,dt,dd';
+            var doReset = $reset;
+            if (doReset) {
+              var saved = window.__kbTrOriginal || {};
+              Object.keys(saved).forEach(function(id) {
+                var old = document.querySelector('[data-kb-tr="' + id + '"]');
+                if (old) {
+                  old.innerHTML = saved[id];
+                  old.removeAttribute('data-kb-tr');
+                }
+              });
+              window.__kbTrOriginal = {};
+            }
+            if (!window.__kbTrOriginal) window.__kbTrOriginal = {};
+            var selector = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,th,dt,dd,a,button,label,summary,legend';
             var nodes = Array.prototype.slice.call(document.querySelectorAll(selector));
             var leaves = Array.prototype.slice.call(document.body ? document.body.querySelectorAll('div,span') : []);
             leaves.forEach(function(el) {
@@ -36,6 +40,7 @@ object PageScripts {
               var p = el;
               while (p && p !== document.body) {
                 if (skipTags[p.tagName]) return true;
+                if (p.id === 'kb-tr-overlay-root' || p.id === 'kb-reader') return true;
                 p = p.parentElement;
               }
               return false;
@@ -56,8 +61,9 @@ object PageScripts {
               total += text.length;
             });
             var texts = [];
+            var base = document.querySelectorAll('[data-kb-tr]').length;
             chosen.forEach(function(el, index) {
-              var id = String(index);
+              var id = String(base + index);
               el.setAttribute('data-kb-tr', id);
               window.__kbTrOriginal[id] = el.innerHTML;
               texts.push((el.textContent || '').replace(/\s+/g, ' ').trim());
