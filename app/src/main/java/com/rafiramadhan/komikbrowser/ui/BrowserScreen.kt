@@ -242,9 +242,9 @@ fun BrowserScreen(
         address = if (tab?.content != null) tab.title else tab?.url.orEmpty()
         if (showPageTranslator) {
             showPageTranslator = false
-            translatorCollapsed = false
-            pageTranslator.openPanel()
         }
+        translatorCollapsed = false
+        pageTranslator.openPanel()
     }
 
     LaunchedEffect(state.tabs.map { it.id }) {
@@ -336,12 +336,18 @@ fun BrowserScreen(
 
     fun collectPageText(onCollected: () -> Unit = {}) {
         val view = activeWebView()
+        val capturedTabId = activeTab?.id
+        val capturedUrl = activeTab?.url
+        fun stillValid(): Boolean = translatorCollectStillValid(
+            capturedTabId, capturedUrl, activeTab?.id, activeTab?.url,
+        )
         if (view == null) {
             pageTranslator.onTextBlocks(emptyList())
             onCollected()
             return
         }
         view.evaluateJavascript(PageScripts.preparePlainTextScript()) { raw ->
+            if (!stillValid()) return@evaluateJavascript
             val plain = PageScripts.parsePlainText(raw)
             if (plain != null) {
                 pageTranslator.onTextBlocks(plain, plainText = true)
@@ -352,6 +358,7 @@ fun BrowserScreen(
                 val collected = mutableListOf<String>()
                 fun fetchNext(reset: Boolean) {
                     view.evaluateJavascript(PageScripts.collectTextScript(reset = reset)) { batchRaw ->
+                        if (!stillValid()) return@evaluateJavascript
                         val batch = PageScripts.parseTextBlocks(batchRaw)
                         collected += batch
                         if (batch.isNotEmpty() && collected.size < MAX_COLLECTED_TEXT_BLOCKS) {
@@ -369,12 +376,17 @@ fun BrowserScreen(
 
     fun collectPageImages(onCollected: () -> Unit = {}) {
         val view = activeWebView()
+        val capturedTabId = activeTab?.id
+        val capturedUrl = activeTab?.url
         if (view == null) {
             pageTranslator.onImages(emptyList())
             onCollected()
             return
         }
         view.evaluateJavascript(PageScripts.collectImagesScript()) { raw ->
+            if (!translatorCollectStillValid(capturedTabId, capturedUrl, activeTab?.id, activeTab?.url)) {
+                return@evaluateJavascript
+            }
             pageTranslator.onImages(PageScripts.parseImages(raw))
             onCollected()
         }
@@ -433,7 +445,8 @@ fun BrowserScreen(
     }
 
     fun maybeStartAutoTranslation() {
-        if (!pageTranslator.state.value.autoTranslate) return
+        val state = pageTranslator.state.value
+        if (!canStartAutoTranslation(state.autoTranslate, state.isLoading, state.imageBatchRunning)) return
         translatorCollapsed = true
         startTranslationForCurrentMode()
     }
@@ -971,11 +984,10 @@ fun BrowserScreen(
                     onModeChange = { changePageMode(it) },
                     onAutoToggleChange = { on ->
                         pageTranslator.setAutoTranslate(on)
-                        if (on) {
+                        val state = pageTranslator.state.value
+                        if (canStartAutoTranslation(on, state.isLoading, state.imageBatchRunning)) {
                             translatorCollapsed = true
-                            collectForMode(pageTranslator.state.value.mode) {
-                                startTranslationForCurrentMode()
-                            }
+                            collectForMode(state.mode) { maybeStartAutoTranslation() }
                         }
                     },
                     onCancelImageBatch = { pageTranslator.cancelImageBatch() },
@@ -1090,6 +1102,20 @@ private fun TabChip(
         }
     }
 }
+
+internal fun translatorCollectStillValid(
+    capturedTabId: String?,
+    capturedUrl: String?,
+    currentTabId: String?,
+    currentUrl: String?,
+): Boolean = capturedTabId != null && capturedUrl != null &&
+    capturedTabId == currentTabId && capturedUrl == currentUrl
+
+internal fun canStartAutoTranslation(
+    autoTranslate: Boolean,
+    isLoading: Boolean,
+    imageBatchRunning: Boolean,
+): Boolean = autoTranslate && !isLoading && !imageBatchRunning
 
 private const val MAX_COLLECTED_TEXT_BLOCKS = 2000
 
