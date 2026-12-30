@@ -6,4 +6,6 @@ object NativeCore {
     }
 
     external fun validateDoh(dohUrl: String): String
+
+    external fun testProxy(proxyJson: String): String
 }
