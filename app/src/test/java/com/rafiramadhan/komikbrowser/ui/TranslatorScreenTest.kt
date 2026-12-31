@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
 import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
@@ -119,6 +120,49 @@ class TranslatorScreenTest {
         compose.waitForIdle()
 
         assertTrue(opened)
+    }
+
+    @Test fun textModeCopyAndClearResultActions() {
+        val controller = newController(FakeGateway(text = "Halo dunia"))
+        compose.setContent { KomikBrowserTheme { TranslatorScreen(controller, onOpenAiSettings = {}) } }
+
+        compose.onNodeWithTag("translator-text-input").performTextInput("Halo")
+        compose.onNodeWithTag("translator-text-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("translator-text-result-card").assertExists()
+
+        compose.onNodeWithTag("translator-copy-result").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("translator-copy-feedback").assertExists()
+
+        compose.onNodeWithTag("translator-clear").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("translator-text-result").assertDoesNotExist()
+        compose.onNodeWithTag("translator-text-input").assertExists()
+    }
+
+    @Test fun comicOverlayPressAndHoldShowsOriginalWithoutBubbles() {
+        val image = ImageBitmap(10, 10)
+        compose.setContent {
+            KomikBrowserTheme {
+                ComicOverlay(
+                    image = image,
+                    imageWidth = 1000,
+                    imageHeight = 2000,
+                    blocks = listOf(
+                        TranslationBlock(BlockRect(0f, 0f, 500f, 500f), "Halo", "Hello"),
+                    ),
+                )
+            }
+        }
+
+        compose.onNodeWithTag("translator-overlay-text").assertExists()
+        compose.onNodeWithTag("comic-overlay").performTouchInput { down(center) }
+        compose.waitForIdle()
+        compose.onNodeWithTag("translator-overlay-text").assertDoesNotExist()
+        compose.onNodeWithTag("comic-overlay").performTouchInput { up() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("translator-overlay-text").assertExists()
     }
 
     @Test fun comicOverlayRendersTranslatedText() {

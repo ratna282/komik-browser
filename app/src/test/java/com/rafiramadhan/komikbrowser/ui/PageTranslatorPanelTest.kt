@@ -8,6 +8,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
@@ -520,6 +522,37 @@ class PageTranslatorPanelTest {
         compose.onNodeWithTag("page-translator-peek").performScrollTo().performClick()
         compose.waitForIdle()
         assertEquals(false, controller.state.value.peekOriginal)
+    }
+
+    @Test fun dragHandleAndCollapseButtonCollapsePanel() {
+        val controller = newController()
+        val collapsedStates = mutableListOf<Boolean>()
+
+        showPanel(controller, onToggleCollapsed = { collapsedStates += it })
+        compose.onNodeWithTag("page-translator-status-badge", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Siap").assertExists()
+
+        compose.onNodeWithTag("page-translator-drag-handle").performTouchInput {
+            swipeDown(startY = top, endY = bottom + 60f, durationMillis = 200)
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-collapse").performClick()
+        compose.waitForIdle()
+
+        assertEquals(listOf(true, true), collapsedStates)
+    }
+
+    @Test fun miniBarStatusTapExpandsPanel() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        var expanded = false
+
+        showPanel(controller, collapsed = true, onToggleCollapsed = { expanded = !it })
+        compose.onNodeWithTag("page-translator-mini-bar").assertExists()
+        compose.onNodeWithTag("page-translator-status-area").performClick()
+        compose.waitForIdle()
+
+        assertTrue(expanded)
     }
 
     private companion object {

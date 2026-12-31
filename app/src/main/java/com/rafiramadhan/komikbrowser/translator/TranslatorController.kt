@@ -73,6 +73,10 @@ class TranslatorController(
         }
     }
 
+    fun clearTextResult() {
+        _state.update { it.copy(textResult = null, error = null) }
+    }
+
     fun onImagePicked(image: PickedImage) {
         _state.update { it.copy(selectedImage = image, blocks = null, error = null) }
     }
