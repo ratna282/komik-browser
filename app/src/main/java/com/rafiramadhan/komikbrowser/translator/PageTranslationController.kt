@@ -104,6 +104,7 @@ class PageTranslationController(
     fun close() {
         invalidatePending()
         backgroundPaused = true
+        _state.update { it.copy(isLoading = false, imageBatchRunning = false) }
     }
 
     private fun initialState(): PageTranslationState {
