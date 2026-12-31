@@ -1,0 +1,433 @@
+TAMPILAN & DESAIN UI — KOMIK BROWSER
+====================================
+Ringkasan implementasi UI/UX Plan v1.0 (Material 3, Jetpack Compose).
+Semua teks antarmuka memakai Bahasa Indonesia.
+
+
+1. PRINSIP & SISTEM DESAIN
+--------------------------
+Tema Material 3 dengan identitas Indigo:
+- Terang : primary #4338CA, background #FAFAFA, surface #FFFFFF
+- Gelap  : primary #818CF8, background #0B0B0F, surface #121217
+- AMOLED : seperti Gelap tetapi background/surface murni #000000 dan
+           permukaan kartu sangat gelap (#09090B..#1C1C22)
+- 4 mode tema: "Ikuti Sistem", "Terang", "Gelap", "Hitam AMOLED".
+- Warna Dinamis Material You (Android 12+) tersedia sebagai opsi,
+  default MATI agar identitas Indigo konsisten.
+- Token semantik bersama (bukan warna hex lepas di layar):
+  success/successContainer/onSuccessContainer,
+  warning/warningContainer/onWarningContainer,
+  info/infoContainer/onInfoContainer; error memakai colorScheme M3.
+- Shape: small 8dp, medium 12dp, large 16dp, extraLarge 24dp.
+- Tipografi: headlineSmall 24sp, titleLarge 20sp, titleMedium 16sp,
+  titleSmall 14sp, bodyLarge 16sp, bodyMedium 14sp, bodySmall 12sp,
+  labelLarge 14sp, labelMedium 12sp, labelSmall 11sp.
+- Kartu/section memakai surfaceContainerLow dengan outline tipis 1dp.
+
+Komponen bersama (ui/components/CommonComponents.kt):
+- SettingsSection : kartu grup judul + isi.
+- StatusBadge     : pill kecil "Aktif"/"Gagal"/"Selesai"/"Berjalan" dll.
+- AppEmptyState   : ikon + judul + subjudul + aksi opsional.
+- DomainMonogram  : avatar inisial domain (warna deterministik, tanpa
+                    memuat favicon dari jaringan).
+- ConfirmActionDialog : dialog konfirmasi (destruktif atau biasa),
+                    dipakai untuk "Bersihkan" dan "Tutup semua tab pribadi".
+- SectionDivider  : pembatas tipis di dalam kartu.
+
+Aksesibilitas:
+- Semua target sentuh utama (tombol ikon toolbar, aksi tab, tombol
+  hapus, tombol tutup) minimal 48dp.
+- Diuji pada lebar 320dp dengan fontScale 1.5x: Beranda dan Pengaturan
+  tetap dapat dirender dan digulir.
+- Edge-to-edge aktif; padding mengikuti safe drawing & imePadding.
+
+
+2. KERANGKA APLIKASI (SHELL) & NAVIGASI
+---------------------------------------
+- Bottom Navigation Bar dengan 4 tab:
+  Beranda | Unduhan | Riwayat | Pengaturan
+  (ikon + label, indikator pill M3).
+- Di halaman web/komik (BrowserScreen): bottom nav ikut tersembunyi halus
+  bersama toolbar saat halaman digulir ke bawah atau saat Mode Baca Penuh
+  aktif; muncul lagi saat gulir ke atas / dekat puncak / pindah tab.
+- Di Beranda, Unduhan, Riwayat, Pengaturan: bottom nav tampil normal.
+- Route sekunder memakai SecondaryTopBar dengan tombol kembali (48dp):
+  * "Bookmark"
+  * "Pengaturan Browser"  (route browser-settings)
+  * "Pengaturan"          (route pengaturan / settings)
+  * "Adblock & DNS", "Proxy", "Penerjemah AI", dll.
+  Judul "Pengaturan" dan "Pengaturan Browser" sengaja dibedakan.
+- Transisi antar-tab/route memakai animasi halus (crossfade/AnimatedContent
+  sekitar 150-200 ms).
+- Snackbar global muncul di atas bottom nav / mini-bar penerjemah sehingga
+  tidak saling menimpa.
+
+
+3. BERANDA / TAB BARU (NewTabContent)
+-------------------------------------
+Urutan dari atas ke bawah:
+1) Identitas: ikon/lambang sederhana + judul "Komik Browser" + subjudul.
+2) Kotak pencarian pill (sudut 28dp, tonal/elevated):
+   - ikon Search di kiri
+   - placeholder "Cari dengan <Mesin Pencari>"
+   - tombol panah/Go 48dp di dalam sisi kanan (tag home-search-go)
+   - tidak ada tombol "Cari" besar terpisah di bawahnya.
+3) Baris pintasan cepat (chip/kartu mini horizontal):
+   "Buka .txt" | "Bookmark" | "Riwayat" | "Unduhan"
+   Ditambah indikator status kecil opsional: "Adblock aktif" dan
+   "Terjemah otomatis" (ikon perisai / terjemah).
+4) Speed Dial Bookmark:
+   grid responsif 4 kolom, maksimal 8 bookmark terbaru; setiap item
+   memakai DomainMonogram 48dp di atas + judul maks 2 baris rata tengah.
+5) Kartu "Terbaru":
+   daftar riwayat ringkas dengan DomainMonogram 32dp, judul 1 baris,
+   domain; header punya tautan "Lihat semua"; maks 5 item terbaru.
+- Konten dapat digulir vertikal dan memberi ruang untuk keyboard
+  (imePadding), nyaman di potret/lanskap.
+
+
+4. LAYAR BROWSER (BrowserScreen + BrowserToolbar)
+-------------------------------------------------
+A. Toolbar ringkas 1 baris utama:
+   - Omnibox berbentuk pill (rounded penuh):
+     * ikon leading kontekstual: perisai Adblock (bisa diketuk untuk
+       membuka ringkasan/whitelist situs aktif) / gembok HTTPS / ikon cari.
+     * teks URL: saat tidak fokus menampilkan domain tegas + path halus;
+       saat fokus menampilkan URL penuh.
+     * ikon trailing: Muat ulang / Hentikan (saat memuat) atau tombol
+       "X" untuk menghapus alamat saat mengetik.
+   - Di kanan omnibox: tombol jumlah tab (ikon kotak + angka) 48dp dan
+     tombol menu overflow (titik tiga) 48dp.
+   - Saat omnibox fokus: panel saran ringkas berisi chip "Tempel & Buka"
+     dari clipboard + maksimal 3 saran bookmark/riwayat yang cocok.
+   - Baris navigasi/aksi cepat (48dp): Kembali, Maju, Bookmark,
+     Mode Baca layar penuh, Tab baru.
+   - Progress bar tipis 2.5dp menempel di tepi bawah toolbar dan
+     memudar saat selesai.
+
+B. Baris chip tab (LazyRow, bisa dimatikan di Pengaturan Browser):
+   - Tiap chip berisi DomainMonogram kecil / ikon gembok untuk tab
+     pribadi, judul, indikator aktif, dan tombol tutup X dengan area
+     sentuh 48dp.
+   - Tombol "+" di ujung kanan untuk tab baru.
+   - Ikut menyusut bersama toolbar saat auto-hide; disembunyikan saat
+     Mode Baca Penuh.
+
+C. Mode Baca Penuh (Immersive Reading):
+   - Satu ketukan menyembunyikan toolbar, chip tab, dan bottom nav
+     sehingga konten komik memenuhi layar.
+   - Tersedia tombol pill mini semi-transparan "Keluar layar penuh" di
+     sudut bawah.
+
+D. Banner peringatan Adblock (tampil saat adblock aktif tapi DNS gagal):
+   - Surface errorContainer dengan ikon WarningAmber.
+   - Tombol "Perbaiki" (menuju Adblock & DNS) dan tombol tutup sementara.
+
+E. Find in Page bar:
+   - Muncul dengan auto-focus, field "Cari di halaman" dengan tombol
+     Clear "X" di dalam field.
+   - Badge status hasil ("1/5"; merah lembut bila "0/0").
+   - Tombol sebelumnya / berikutnya / tutup masing-masing 48dp dengan
+     animasi muncul/hilang halus.
+
+F. Interaksi WebView:
+   - Navigasi yang diblokir adblock menampilkan snackbar
+     "Situs diblokir oleh pengaturan adblock."
+   - Halaman yang gagal SSL menampilkan snackbar error yang sesuai.
+   - Tab pribadi ditandai ikon gembok.
+
+
+5. MENU OVERFLOW
+----------------
+Berupa dropdown/sheet kompak dengan ikon:
+1) Baris aksi cepat ikon di bagian paling atas (Back/Forward bila perlu,
+   Bookmark, Bagikan, Salin tautan, Muat ulang).
+2) Daftar item berikon dengan divider halus:
+   - Terjemahkan halaman
+   - Cari di halaman
+   - Switch "Situs desktop"
+   - Switch "Adblock situs ini"
+   - Layar penuh baca
+   - Tab pribadi baru
+   - Bookmark
+   - Riwayat
+   - Unduhan
+   - Pengaturan Browser
+   - Pengaturan Aplikasi
+Label "Pengaturan Browser" dan "Pengaturan" jelas berbeda.
+
+
+6. TAB SWITCHER (TabSwitcherSheet)
+----------------------------------
+- ModalBottomSheet dengan drag handle.
+- Header: judul "Tab", jumlah tab, tombol "Urungkan" (bila ada tab yang
+  baru ditutup), dan tombol "Tutup semua".
+- Segmented toggle: "Tab Normal (N)" | "Tab Pribadi (N)".
+- Kartu tab (TabRowCard):
+  * tab aktif: border aksen primary 2dp + badge "Aktif".
+  * DomainMonogram di kiri; judul 1 baris; domain/URL 1 baris kecil.
+  * geser untuk menutup (SwipeToDismissBox) + snackbar "Tab ditutup"
+    dengan aksi "Urungkan".
+  * tombol duplikat dan tutup 48dp.
+- Menutup semua tab pribadi memunculkan ConfirmActionDialog
+  "Tutup semua tab pribadi?" dengan penjelasan bahwa cache/cookie sesi
+  login tab normal ikut terhapus; tombol "Tutup semua".
+- Baris tombol sticky di bawah: "+ Tab baru" (Button utama) dan
+  "+ Tab pribadi baru" (OutlinedButton).
+
+
+7. PANEL PENERJEMAH & OVERLAY KOMIK
+-----------------------------------
+A. Panel bawah halaman (PageTranslatorPanel):
+   - Drag handle pill di atas; geser ke bawah untuk menciutkan ke mini-bar.
+   - Latar surfaceContainerHigh, border atas 1dp, shadow ringan,
+     padding bawah aman.
+   - Header: judul "Terjemahkan halaman" + StatusBadge kecil
+     (Otomatis/Aktif/Siap) + tombol ciutkan 48dp + tombol tutup 48dp.
+   - Switch "Otomatis".
+   - Segmented mode: Teks | Gambar | Semua (dengan ikon; di layar sempit
+     beralih ke tombol "Beralih ke Semua" dll).
+   - Bagian halaman .txt (kartu ber-nada sekunder):
+     * chip ".txt" dan "Halaman teks"
+     * swatch tema: Default #FFFFFF, Sepia #F4ECD8, Gelap #121212
+     * kontrol zoom 80%-200% dengan tombol "-" / "+" 48dp dan label nilai.
+   - Kotak progres bersih: LinearProgressIndicator + ringkasan progres
+     teks/gambar dan kontrol throttle.
+   - Kotak error memakai errorContainer + ikon peringatan (bukan teks
+     merah polos); tombol "Ulangi Gagal" bila relevan.
+   - Tombol aksi lengket di bawah: "Terjemahkan..." 48dp + "Kembalikan
+     asli" (outline/ikon 48dp).
+
+B. Mini-bar penerjemah:
+   - Bar tipis dengan garis progres 2.5dp di tepi atas.
+   - Area teks status dapat diketuk untuk memperluas panel kembali.
+   - Tombol kanan berupa ikon dengan tooltip, masing-masing 48dp.
+
+C. Layar Penerjemah mandiri (TranslatorScreen):
+   - Top bar "Penerjemah" dengan tombol kembali.
+   - Mode "Teks" / "Gambar".
+   - Teks: field "Teks komik" (placeholder "Tempel teks komik di sini"),
+     tombol "Terjemahkan", status badge ("Siap" dll), tombol
+     "Salin hasil" dan "Bersihkan"; hasil dalam kartu nyaman dibaca.
+   - Gambar: tombol "Pilih gambar" dan "Terjemahkan gambar"; pratinjau
+     kartu bersudut 16dp.
+
+D. Overlay komik (ComicOverlay):
+   - Balon terjemahan bersudut lembut 4-6dp, border tipis transparan,
+     bayangan halus, padding proporsional (menggantikan kotak putih kaku).
+   - Tekan-tahan untuk "Intip asli" membandingkan dengan balon asli.
+
+
+8. PENGATURAN (SettingsScreen)
+------------------------------
+Daftar dikelompokkan menjadi 3 kartu SettingsSection; setiap baris punya
+ikon vektor di permukaan bulat, judul, dan subjudul status ringkas:
+
+1) "Penerjemahan"
+   - Penerjemah AI          (subjudul: status model / "Belum dikonfigurasi")
+   - Buka Penerjemah        ("Terjemahkan teks atau gambar")
+2) "Privasi & Koneksi"
+   - Adblock & DNS (browser) (subjudul: "Aktif <host DoH>" / "Nonaktif DNS lokal")
+   - Proxy                  (subjudul: "Aktif <host>" / "Normal")
+3) "Browser & Tampilan"
+   - Pengaturan Browser     ("Tampilan, tema, dan mesin pencari")
+   - Tema Aplikasi          (pilihan tema via dropdown)
+   - Bookmark               ("Daftar tautan tersimpan")
+   - Mesin pencari          (pilihan Google/DuckDuckGo/Bing/Brave via dropdown)
+
+
+9. PENGATURAN BROWSER (BrowserSettingsScreen)
+---------------------------------------------
+Kartu "Tampilan & Tema":
+- Radio pilihan mode: Ikuti Sistem / Terang / Gelap / Hitam AMOLED.
+- Switch "Warna dinamis" (Android 12+, default mati).
+
+Kartu "Browsing":
+- Switch "Situs desktop"
+- Switch "Sembunyikan toolbar saat gulir"
+- Switch "Tampilkan baris chip tab"
+
+Kartu "Mesin Pencari":
+- Pilihan Google, DuckDuckGo, Bing, Brave dengan RadioButton dan label
+  "Aktif" pada pilihan saat ini.
+
+
+10. ADBLOCK & DNS (AdblockDnsSettingsScreen)
+--------------------------------------------
+Top bar route: "Adblock & DNS" (tidak ada judul ganda di dalam konten).
+Konten berupa kolom scroll berisi kartu-kartu:
+
+1) Kartu Ringkasan:
+   - "Iklan diblokir: N" (judul besar semibold) + StatusBadge
+     "Aktif" (hijau) / "Nonaktif" (netral).
+   - Subjudul "Proteksi browser aktif (tanpa VPN)" warna primary.
+   - Detail status: "DoH aktif: <host>" dan/atau
+     "Berdampingan dengan Proxy".
+   - Penjelasan singkat: blokir iklan di browser memakai DNS-over-HTTPS
+     mengikuti daftar filter/aturan profil DNS uBlockDNS.
+
+2) Kartu "DNS langsung":
+   - Grid 2 kolom tombol provider DoH:
+     Google | Cloudflare
+     Quad9  | AdGuard
+     Kustom (baris penuh)
+     Tombol terpilih berisi ikon centang dan bergaya filled/primary.
+   - Field "URL DoH HTTPS" (placeholder https://dns.google/dns-query).
+   - Baris tombol: "Tes DNS" (outline) | "Simpan" (filled).
+   - Tombol lebar "Tes Blokir Iklan" (outline).
+   - Tombol lebar "Simpan & Gunakan sebagai DNS" (filled).
+   - LinearProgressIndicator saat tes berjalan.
+
+3) Kotak hasil tes (hanya muncul bila ada pesan):
+   - Surface hijau lembut (successContainer) + ikon CheckCircle bila
+     berhasil; errorContainer + ikon Error bila gagal.
+   - Contoh pesan: "DNS terhubung (X ms).", "Uji blokir iklan: berhasil
+     (doubleclick.net diblokir).", pesan validasi URL, dsb.
+
+4) Kartu Mode Pemblokiran & lanjutan:
+   - Switch "Gunakan sebagai DNS Adblock".
+   - Divider.
+   - Judul "Blokir pelacak & iklan" + SegmentedButton 3 pilihan:
+     Normal | Agresif | Nonaktif.
+   - Penjelasan: Normal memblokir host iklan inti; Agresif juga
+     analytics/pelacak dan host berlabel ads/tracking.
+   - Switch "DNS Internal Browser" + deskripsi.
+   - Switch "Anti-Lolos Pertama (3rd-party)" + deskripsi (tunggu resolusi
+     DNS 3rd-party maks 600 ms).
+   - Switch "Strict mode" + deskripsi (fail-closed bila DNS gagal).
+   - Switch "Sembunyikan iklan kosmetik (CSS)" + deskripsi.
+   - Switch "Blokir Popup / Redirect" + deskripsi.
+
+5) Kartu "Situs diizinkan" (whitelist):
+   - Jika kosong: teks "Belum ada situs diizinkan."
+   - Tiap entri: DomainMonogram + host + IconButton hapus 48dp.
+   - Setelah hapus: snackbar "<host> dihapus dari whitelist" dengan aksi
+     "Urungkan".
+
+6) Kartu "Filter List":
+   - Field "URL langganan filter (satu per baris)" (placeholder
+     https://…/filters.txt).
+   - Field "Aturan blokir kustom" (placeholder ||iklan.example^).
+   - Field "Aturan izin kustom" (placeholder @@||cdn.example^).
+   - Baris tombol: "Simpan Filter" | "Perbarui Filter".
+   - Ringkasan: "Langganan: N  Aturan aktif: dimuat saat dipakai" +
+     pesan hasil pembaruan filter.
+   - Tombol lebar "Hapus Cache DNS".
+
+7) Kartu "Log Aktivitas Blokir":
+   - Segmented filter: Semua | Diblokir | Diizinkan.
+   - Jika kosong: "Belum ada aktivitas."
+   - Tiap entri: "<requestHost>  <decision> (<source>)" dan
+     "Halaman: <pageHost>" bila ada; tombol "Blokir" dan "Whitelist".
+   - Tombol lebar "Bersihkan Log".
+
+Snackbar host ditempatkan di bawah-tengah layar untuk aksi Urungkan.
+
+
+11. PROXY (ProxyScreen, ProxyFormDialog, ProxySettingsScreen)
+-------------------------------------------------------------
+ProxyScreen:
+- Header dengan tombol tambah (FAB) untuk membuka formulir.
+- Daftar kartu proxy; kartu proxy aktif memakai border primary.
+- Setiap kartu menampilkan nama, tipe, host:port dalam font monospace,
+  StatusBadge ("Aktif" / "Terhubung" / "Gagal" berdasarkan hasil tes),
+  dan aksi (Aktifkan/Nonaktifkan, Tes, Edit, Hapus).
+- Padding bawah daftar 88dp agar kartu terakhir tidak tertutup FAB.
+- Empty state berikon dengan judul "Belum ada proxy." dan ajakan
+  menambah proxy.
+
+ProxyFormDialog:
+- Dialog Material 3 dengan Surface sudut 28dp, padding + imePadding
+  penuh (tidak melampaui layar saat keyboard terbuka).
+- Field: Nama, Tipe proxy (HTTP / SOCKS5), Host, Port,
+  Username (opsional), Password (opsional) dengan ikon mata
+  "Tampilkan/Sembunyikan password".
+- Tombol "Tes koneksi" dengan status hasil berwarna semantik
+  (sukses/error) dan pesan sedang menguji.
+- Tombol "Batal" dan "Simpan" (48dp).
+
+ProxySettingsScreen (pengaturan cepat proxy dari Beranda):
+- Field serupa dengan toggle visibilitas password dan tes koneksi
+  berwarna semantik; status keberhasilan memakai success token.
+
+
+12. PENERJEMAH AI (AiSettingsScreen)
+------------------------------------
+Top bar "Pengaturan Penerjemah AI". Konten 3 kartu:
+
+1) "Endpoint API":
+   - Field "Base URL".
+   - Field "API key" dengan ikon mata tampil/sembunyikan.
+   - Tombol "Muat daftar model" dan "Tes koneksi".
+   - Pesan status koneksi berwarna semantik success/error.
+
+2) "Model & Bahasa":
+   - Field/daftar "Model"; pilihan model ditampilkan sebagai chip dalam
+     FlowRow (membungkus otomatis) dengan ikon centang saat terpilih.
+   - Field "Bahasa target".
+
+3) "Gaya Terjemahan":
+   - Field "Instruksi gaya (opsional)" (multiline) dengan placeholder
+     "Contoh: terjemahkan dengan bahasa gaul".
+   - Tombol "Simpan".
+
+
+13. BOOKMARK (BookmarksScreen)
+------------------------------
+- Top bar "Bookmark".
+- Search bar kompak di atas daftar.
+- Daftar kartu bookmark: DomainMonogram, judul, URL, dan aksi cepat
+  (48dp): salin tautan (ikon Copy, snackbar "Tautan disalin"), edit
+  (dialog "Ubah judul bookmark" dengan field judul, "Batal", "Simpan"),
+  dan hapus.
+- Empty state berikon: "Belum ada bookmark." atau
+  "Tidak ada bookmark yang cocok." saat pencarian kosong.
+
+
+14. RIWAYAT (HistoryScreen)
+---------------------------
+- Header dengan judul dan tombol "Bersihkan" (membuka ConfirmActionDialog
+  "Bersihkan riwayat?", tombol konfirmasi "Bersihkan" bergaya destruktif).
+- Search bar kompak.
+- Daftar dikelompokkan per tanggal dengan header "Hari ini", "Kemarin",
+  "Sebelumnya".
+- Tiap baris: DomainMonogram, judul, URL/host, dan tombol hapus 48dp.
+- Hapus satu entri memunculkan snackbar "Undo/Urungkan" untuk
+  mengembalikannya (HistoryStore.restore).
+- Empty state berikon: "Belum ada riwayat." (juga saat hasil filter kosong).
+
+
+15. UNDUHAN (DownloadsScreen)
+-----------------------------
+- Header dengan judul dan tombol "Bersihkan" (ConfirmActionDialog
+  "Bersihkan unduhan?").
+- Search bar kompak.
+- Tiap item: ikon jenis file (gambar/dokumen/arsip/dll), nama file,
+  sumber/ukuran/waktu, StatusBadge ("Selesai", "Gagal", "Berjalan"),
+  dan tombol hapus 48dp.
+- Hapus satu entri memunculkan snackbar "Urungkan" (DownloadStore.restore).
+- Empty state berikon: "Belum ada unduhan.".
+
+
+16. POLA INTERAKSI & FEEDBACK
+-----------------------------
+- Aksi destruktif massal ("Bersihkan", "Tutup semua tab pribadi") selalu
+  lewat ConfirmActionDialog, bukan langsung hapus.
+- Aksi hapus satu entri memberi kesempatan undo lewat snackbar.
+- Pesan sukses/gagal tes (Adblock/DNS, Proxy, AI) memakai kotak berwarna
+  semantik + ikon, bukan teks polos.
+- Penjelasan status penting selalu tersedia sebagai subjudul/deskripsi
+  kecil abu-abu di bawah judul baris.
+- Semua tombol ikon penting berukuran 48dp; ikon dekoratif di dalam field
+  (mis. ikon Search 20dp) bukan target sentuh.
+
+
+17. CATATAN VERIFIKASI
+----------------------
+- Desain di atas adalah kondisi kode saat UI/UX Plan v1.0 Task 1-8 selesai.
+- Diuji otomatis dengan Compose UI test (Robolectric) untuk alur utama,
+  tag, teks, ukuran target sentuh >=48dp, serta layar 320dp dengan
+  fontScale 1.5x.
+- Verifikasi visual pada perangkat nyata (warna AMOLED, transparansi
+  edge-to-edge, keyboard/IME, kelancaran scroll toolbar) belum dijalankan
+  di lingkungan build ini dan tetap perlu dicek manual di perangkat.

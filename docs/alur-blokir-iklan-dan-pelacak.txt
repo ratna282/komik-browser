@@ -1,0 +1,349 @@
+ALUR KERJA BLOKIR IKLAN & PELACAK — KOMIK BROWSER
+==================================================
+Sumber acuan: kode di app/src/main/java/com/rafiramadhan/komikbrowser/adblock,
+ui/BrowserScreen.kt, ui/AppViewModel.kt, translator/PageImageLoader.kt.
+Catatan: pemblokiran berjalan DI DALAM browser (tanpa Android VpnService).
+Label di layar: "Proteksi browser aktif (tanpa VPN)".
+
+
+1. GAMBARAN BESAR
+-----------------
+Komik Browser memblokir iklan dan pelacak lewat beberapa lapis yang diperiksa
+berurutan sebelum WebView benar-benar memuat sebuah request:
+
+  [1] Whitelist & host bypass
+  [2] Filter list (Adblock/hosts syntax) + aturan kustom
+  [3] Built-in blocklist (Normal / Agresif / Nonaktif)
+  [4] Resolusi DNS-over-HTTPS (DoH) + cache
+  [5] Anti-Lolos Pertama (opsional, tunggu DoH untuk request pihak ketiga)
+  [6] DNS Internal Browser (request GET/HEAD diambil lewat DoH, opsional)
+
+Jika request dinyatakan diblokir, WebView tidak dikirimi konten asli.
+Sebagai gantinya aplikasi mengembalikan "surrogate response" yang aman
+(JS kosong, CSS kosong/cosmetic, gambar 1x1 transparan, atau 204 No Content).
+
+
+2. URUTAN KEPUTUSAN SATU REQUEST
+-------------------------------
+Fungsi inti: AdblockDnsController.isRequestBlocked(url, pageHost, resourceHint)
+
+  Mulai
+    |
+    v
+  Ambil host dari URL. Gagal / kosong? -> IZINKAN (tidak diblokir)
+    |
+    v
+  host localhost / 127.0.0.1 / ::1 / :: ? -> IZINKAN
+    |
+    v
+  host ada di whitelist, ATAU pageHost ada di whitelist?
+    -> IZINKAN + catat log WHITELIST (decision ALLOWED)
+    |
+    v
+  isBypassedHost(host)? -> IZINKAN tanpa log
+    (localhost/loopback, host server DoH itu sendiri, host endpoint AI,
+     dan host proxy yang sedang aktif)
+    |
+    v
+  FilterRuleEngine (bila ruleCount > 0):
+    - cocok aturan izin / exception (@@, allow list)? -> IZINKAN, log FILTER_LIST
+    - cocok aturan blokir? -> BLOKIR, log CUSTOM (jika cocok aturan kustom)
+                                   atau FILTER_LIST
+    |
+    v
+  BuiltInBlocklist.isBlockedHost(host, trackerBlockingMode)?
+    -> BLOKIR, log BUILT_IN
+    |
+    v
+  Mode DNS Adblock (config.enabled) mati? -> IZINKAN
+    |
+    v
+  Cache DoH untuk host ini ada?
+    blocked = true  -> BLOKIR, log DNS
+    blocked = false -> IZINKAN, log DNS
+    |
+    v
+  Strict mode aktif DAN host pernah gagal di-resolve? -> BLOKIR, log DNS
+    (fail-closed)
+    |
+    v
+  Belum ada hasil:
+    - jalankan warmHost(host) di latar (resolusi DoH async)
+    - request ini IZINKAN sementara (kecuali Anti-Lolos Pertama aktif)
+    |
+    v
+  Selesai
+
+
+3. LAPIS-LAPIS PEMBLOKIRAN
+--------------------------
+
+3.1 Whitelist situs & host bypass
+- Whitelist disimpan per host di DnsAdblockStorage; pencocokan juga berlaku
+  untuk subdomain (host == entri atau host berakhiran ".entri").
+- Jika pageHost (domain halaman) di-whitelist, seluruh request dari halaman
+  itu ikut diizinkan.
+- Host bypass tidak pernah diblokir: loopback, host DoH yang dipakai, host
+  endpoint AI (aiBaseUrlProvider), dan host proxy aktif.
+- Di UI: kartu "Situs diizinkan" dan aksi cepat "Whitelist"/"Blokir" pada
+  Log Aktivitas, serta menu perisai di omnibox untuk situs aktif.
+
+3.2 Built-in blocklist (BuiltInBlocklist.kt)
+- Tiga mode (TrackerBlockingMode):
+  * NORMAL  : memblokir host iklan inti, mis. doubleclick.net,
+              googlesyndication.com, googleadservices.com, adsterra.com,
+              exoclick.com, propellerads.com, popads.net, taboola.com, dll.
+  * AGRESIF : NORMAL + host analytics/pelacak (google-analytics.com,
+              googletagmanager.com, connect.facebook.net, api.mixpanel.com,
+              api.segment.io, hotjar, chartbeat, dll.) + host yang salah satu
+              label domainnya "ads", "adservice", "adserving", "analytics".
+  * NONAKTIF: built-in dimatikan.
+- Pencocokan: host sama dengan entri atau berakhiran ".entri".
+- Mode default: NORMAL.
+
+3.3 Filter list & aturan kustom (FilterRuleEngine.kt, FilterListUpdater.kt)
+- Sumber aturan:
+  * customBlockRules  (field "Aturan blokir kustom")
+  * isi cache filter list dari URL langganan (filterUrls)
+  * customAllowRules  (field "Aturan izin kustom")
+- Format yang didukung saat parsing:
+  * hosts file: "0.0.0.0 domain" / "127.0.0.1 domain" / ":: domain"
+  * domain polos, "||domain^", "||domain/path", wildcard "*"
+  * substring URL (mengandung '/', '?', '=', '&', ':' atau '|')
+  * exception "@@..." dan daftar allow
+  * opsi "$third-party" (hanya pihak ketiga) dan "$~third-party"
+    (hanya pihak pertama)
+  * aturan kosmetik "##selector" dan pengecualian "#@#selector" (global atau
+    per domain)
+- Domain disimpan di HashSet dan dicocokkan lewat sufiks domain, sehingga
+  puluhan ribu aturan tetap murah. Aturan allow diperiksa lebih dulu; allow
+  selalu menang atas blok.
+- Engine dibangun malas (lazy) saat pertama dipakai dan di-cache; di-reset
+  saat pengaturan filter/daftar berubah atau setelah filter diperbarui.
+- Update filter list (FilterListUpdater):
+  * Hanya URL HTTPS yang diterima.
+  * Cache menyimpan teks, ETag, Last-Modified, waktu simpan.
+  * Mendukung HTTP 304 Not Modified (tidak mengunduh ulang isi).
+  * Dipicu manual via tombol "Perbarui Filter" atau otomatis saat aplikasi
+    mulai jika autoUpdateFilters aktif dan ada filterUrls.
+  * Tombol "Simpan Filter" memvalidasi URL (harus https) lalu menyimpan
+    daftar URL + aturan kustom dan mereset engine.
+
+3.4 DNS-over-HTTPS / DoH (DohDnsResolver.kt)
+- URL DoH wajib https://, berupa nama host publik (bukan IP literal,
+  bukan localhost). Skema tls://, dot://, udp://, tcp://, quic:// ditolak.
+- Preset provider di UI:
+  * Google     : https://dns.google/dns-query
+  * Cloudflare : https://cloudflare-dns.com/dns-query
+  * Quad9      : https://dns.quad9.net/dns-query
+  * AdGuard    : https://dns.adguard-dns.com/dns-query
+  * Kustom     : isi URL sendiri
+- Cara query:
+  1) Coba wire format DNS (POST, Content-Type/Accept application/dns-message)
+     — dipakai profil uBlockDNS seperti https://my.ublockdns.com/<profileId>.
+  2) Jika gagal/bukan dns-message, fallback ke JSON API
+     (?name=<host>&type=A, Accept application/dns-json).
+- Kapan hasil dianggap "blocked":
+  * RCODE NXDOMAIN (3)
+  * Jawaban berisi 0.0.0.0 atau :: (sinkhole)
+  * Tidak ada alamat A/AAAA yang tersisa
+- TTL: hasil positif dibatasi 5 detik–24 jam; hasil negatif/blokir 30–300
+  detik.
+- Cache: memori + penyimpanan persisten (DnsCacheStore). Cache dibersihkan
+  jika URL DoH berubah atau lewat tombol "Hapus Cache DNS".
+- Request ke host yang sama saat masih in-flight digabung (dedup).
+- Jika lookup gagal:
+  * strictMode = false: tandai dnsHealthy=false, tampilkan pesan error,
+    anggap tidak diblokir.
+  * strictMode = true: host dicatat di failedHosts dan dianggap diblokir
+    (fail-closed).
+- Tes di UI:
+  * "Tes DNS" -> lookup example.com, pesan "DNS terhubung (X ms)." dst.
+  * "Tes Blokir Iklan" -> lookup doubleclick.net tanpa cache; dianggap
+    berhasil bila server DoH memblokir domain itu.
+
+3.5 Anti-Lolos Pertama (blockFirstLoad3p)
+- Masalah: request pertama bisa lolos sebelum resolusi DoH async selesai.
+- Jika config.enabled && config.blockFirstLoad3p:
+  * Hanya berlaku untuk request pihak ketiga (isThirdParty(host, pageHost)).
+  * Dilewati untuk host bypass, host di-whitelist, atau halaman di-whitelist.
+  * Jika cache sudah punya hasil -> langsung pakai keputusan cache.
+  * Jika belum: warmHost + tunggu lookup DoH maksimal 600 ms
+    (timeout dibatasi 100–800 ms) di thread pool khusus (2 thread).
+  * Jika hasil lookup blocked -> request diblokir; jika tidak / timeout ->
+    tidak diblokir.
+
+3.6 DNS Internal Browser (InternalDnsFetchClient.kt)
+- Aktif bila toggle "DNS Internal Browser" aktif dan URL DoH valid.
+- Hanya menangani request GET/HEAD, http/https, host bukan IP literal, dan
+  tanpa header Range. Request lain -> null (fallback ke jaringan WebView).
+- Alur fetch(request, dohUrl):
+  1) Lookup DoH untuk host.
+  2) lookup.blocked -> kembalikan FetchOutcome.Blocked (WebView menerima
+     204 No Content).
+  3) Bila tidak ada alamat dan proxy tidak aktif -> fallback (null).
+  4) Salin header request (kecuali Host); jika Cookie belum ada, ambil dari
+     CookieManager.
+  5) Mode tanpa proxy: OkHttp memakai PinnedDns sehingga koneksi di-pin ke
+     alamat hasil DoH (tidak memakai DNS sistem).
+     Mode proxy aktif: TIDAK pin IP; request diteruskan lewat OkHttp yang
+     sudah membawa ProxySelector milik proxy aktif.
+  6) Batas body 10 MB; response diteruskan kembali ke WebView. Jika error /
+     terlalu besar -> null (fallback ke WebView).
+- Timeout di BrowserScreen: 15 detik.
+- Toggle terkait di Pengaturan: "DNS Internal Browser", "Anti-Lolos Pertama
+  (3rd-party)", "Strict mode".
+
+
+4. SETELAH KEPUTUSAN: APA YANG TERJADI DI WEBVIEW
+------------------------------------------------
+File: ui/BrowserScreen.kt (WebViewClient.shouldInterceptRequest /
+shouldOverrideUrlLoading).
+
+A. Navigasi utama (shouldOverrideUrlLoading):
+   - URL dicek isRequestBlocked(url) tanpa pageHost.
+   - Jika diblokir: navigasi dibatalkan dan muncul snackbar
+     "Situs diblokir oleh pengaturan adblock."
+   - Jika situs di-whitelist/allow -> lanjut; bila cosmeticHidingEnabled,
+     CSS kosmetik disuntikkan ke <head> lewat JavaScript.
+   - Skema eksternal ditangani openExternal; skema tak didukung -> pesan.
+
+B. Subresource (shouldInterceptRequest, bukan main frame):
+   1) isRequestBlocked(requestUrl, pageHost) -> jika ya:
+      - onRequestBlocked(): counter "Iklan diblokir: N" bertambah
+      - kembalikan surrogate WebResourceResponse 200 OK, MIME text/plain.
+   2) awaitFirstLoadBlock(...) (jika fitur aktif) -> jika ya: counter
+      bertambah + surrogate.
+   3) InternalDnsFetchClient (jika aktif):
+      - Blocked -> WebResourceResponse 204 No Content.
+      - Response -> diteruskan status, header, body ke WebView.
+   4) Selain itu -> return null, WebView memakai jalur jaringannya sendiri.
+
+C. Main frame di shouldInterceptRequest (host request sama dengan host tab):
+   - Jika isRequestBlocked(requestUrl) -> kembalikan surrogate 200 tanpa
+     menambah counter.
+   - Jika tidak -> lanjut ke jalur InternalDnsFetchClient di atas.
+
+D. Surrogate response (AdblockSurrogates.kt):
+   - JavaScript (.js / text/javascript / application/javascript)
+       -> body kosong (script no-op)
+   - CSS (text/css / .css)
+       -> CSS kosmetik bila cosmeticHidingEnabled, selain itu kosong
+   - Gambar (image/gif, image/png, image/jpeg, URL mengandung tracker/pixel)
+       -> gambar 1x1 transparan sesuai tipe
+   - JSON / XHR / API / lainnya
+       -> body kosong
+   - Tujuan: mencegah error script di halaman dan menetralkan elemen iklan
+     tanpa memuat konten aslinya.
+
+E. Cosmetic hiding (AdblockScripts.kt):
+   - Saat opsi "Sembunyikan iklan kosmetik (CSS)" aktif, BrowserScreen
+     menyusun CSS dari AdblockScripts.cosmeticCssString(pageHost) lalu
+     menyuntikkannya lewat javascript: ke document.head.
+   - Isi CSS saat ini: menyembunyikan #komik-browser-ad-overlay,
+     #komik-browser-popup-guard, serta kelas .<host>-ad dan .<host>-popup.
+
+F. Popup:
+   - WebView disetel javaScriptCanOpenWindowsAutomatically=false dan
+     setSupportMultipleWindows=true.
+   - WebChromeClient.onCreateWindow hanya membuka tab baru bila
+     PopupPolicy.shouldOpenWindow(isUserGesture) = true (harus ada gesture
+     pengguna). Popup tanpa gesture ditolak.
+
+
+5. PENCATATAN STATISTIK & LOG AKTIVITAS
+---------------------------------------
+- Counter "Iklan diblokir: N" disimpan persis (DnsAdblockStorage) dan
+  bertambah lewat onRequestBlocked() untuk request subresource yang
+  diblokir / terkena Anti-Lolos Pertama.
+- Activity log (AdblockActivityLog): ring buffer maksimal 200 entri terbaru.
+  Setiap entri berisi: waktu, pageHost, requestHost, decision
+  (BLOCKED/ALLOWED/BYPASS), source (BUILT_IN, FILTER_LIST, CUSTOM, DNS,
+  WHITELIST, POPUP).
+- Isi log bisa difilter Semua / Diblokir / Diizinkan, dihapus, dan tiap
+  entri punya aksi cepat "Blokir" (hapus dari whitelist) atau "Whitelist"
+  (tambahkan ke whitelist).
+- Whitelist di kartu "Situs diizinkan" bisa dihapus dengan tombol 48dp;
+  snackbar menyediakan "Urungkan".
+
+
+6. KONFIGURASI TERSIMPAN (AdblockConfig)
+----------------------------------------
+Nama field              Default     Fungsi
+----------------------  ----------  -----------------------------------------
+dohUrl                  ""          URL endpoint DoH (https)
+enabled                 false       Toggle "Gunakan sebagai DNS Adblock";
+                                    menggerakkan lapis DNS/DoH
+strictMode              false       Fail-closed saat DoH gagal
+trackerBlockingMode     NORMAL      Normal / Agresif / Nonaktif
+filterUrls              []          Daftar URL langganan filter (HTTPS)
+customBlockRules        ""          Aturan blokir kustom
+customAllowRules        ""          Aturan izin kustom
+autoUpdateFilters       false       Update filter list saat app mulai
+cosmeticHidingEnabled   false       Injeksi CSS kosmetik
+internalDnsEnabled      true        Request GET/HEAD via DoH internal
+popupGuardEnabled       true        Toggle UI; lihat catatan di bawah
+blockFirstLoad3p        false       Tunggu DoH maks 600 ms utk 3rd-party
+
+Lokasi penyimpanan: SharedPreferences "komik_browser" melalui KeyValueStore.
+
+
+7. INTEGRASI DENGAN FITUR LAIN
+------------------------------
+- Proxy aktif (ProxyController): request internal tidak di-pin ke IP; DoH
+  tetap dipakai untuk cek blokir, koneksi diarahkan lewat ProxySelector
+  OkHttp. Host proxy di-bypass. Subjudul UI: "DoH aktif: host • Berdampingan
+  dengan Proxy".
+- Penerjemah gambar (PageImageLoader): sebelum mengunduh gambar untuk
+  diterjemahkan, hostBlocker(url) dan urlBlocker(url) dicek; jika diblokir
+  melempar AiException(BLOCKED_MESSAGE, BLOCKED_ADBLOCK_CODE).
+- Tab pribadi: tidak ada perlakuan khusus di lapisan adblock; konfigurasi
+  berlaku global.
+- Banner peringatan: bila config.enabled && !dnsHealthy && belum ditutup,
+  BrowserScreen menampilkan Surface errorContainer dengan ikon WarningAmber,
+  tombol "Perbaiki" (ke pengaturan Adblock & DNS), dan tombol tutup.
+- Tombol "Perbaiki" / DnsHealth: dnsHealthy kembali true setelah lookup
+  berhasil.
+
+
+8. CATATAN IMPLEMENTASI SAAT INI (HASIL PEMBACAAN KODE)
+--------------------------------------------------------
+Beberapa helper/toggle sudah ada tetapi belum seluruhnya terhubung ke jalur
+runtime. Dicatat agar tidak menimbulkan salah paham:
+
+1) Toggle "Gunakan sebagai DNS Adblock" (config.enabled) hanya menggerakkan
+   lapis DoH / warmHost / Anti-Lolos. Pemeriksaan FilterRuleEngine dan
+   BuiltInBlocklist berada SEBELUM pengecekan config.enabled, jadi keduanya
+   masih dievaluasi meskipun toggle tersebut mati (built-in default NORMAL).
+2) Filter list dan aturan kustom juga aktif meskipun DoH belum diatur.
+3) Cosmetic CSS yang disuntik saat navigasi berasal dari AdblockScripts
+   (global overlay + class per-host). Aturan kosmetik "##"/"#@#" yang
+   diparse FilterRuleEngine dan method cosmeticCss() belum dipanggil oleh
+   BrowserScreen; AdblockSurrogates juga memakai CSS bawaannya sendiri.
+4) Toggle "Blokir Popup / Redirect" (popupGuardEnabled) tersimpan dan
+   tampil di UI, tetapi onCreateWindow saat ini hanya memeriksa
+   PopupPolicy.shouldOpenWindow(isUserGesture) tanpa membaca flag tersebut.
+   Helper AdblockScripts.isSuspiciousRedirect / suspicousRedirectSnackbar
+   belum dipanggil di jalur runtime (guard redirect lintas domain dengan
+   snackbar "Izinkan sekali" belum terpasang).
+5) isPotentialPopup() di AdblockScripts juga belum dipakai; penolakan popup
+   terjadi lewat onCreateWindow + setelan WebView.
+6) Counter "Iklan diblokir" tidak bertambah untuk navigasi utama yang
+   dibatalkan di shouldOverrideUrlLoading maupun cabang main frame di
+   shouldInterceptRequest.
+
+
+9. RINGKASAN SATU PARAGRAF
+--------------------------
+Setiap request di WebView melewati AdblockDnsController: whitelist dan host
+bypass dicek lebih dulu, lalu aturan filter list/kustom (allow menang atas
+block), lalu built-in blocklist sesuai mode Normal/Agresif/Nonaktif, lalu
+hasil cache DoH dan strict mode; bila belum ada hasil, host di-resolve async
+lewat DoH (dengan opsi Anti-Lolos Pertama menunggu maks 600 ms untuk
+third-party). Request yang diblokir tidak pernah mencapai jaringan aslinya:
+browser mengembalikan surrogate aman (JS/CSS kosong, piksel 1x1, atau 204)
+dan menambah counter serta log aktivitas. Request yang lolos dapat diambil
+ulang lewat DNS Internal Browser (OkHttp di-pin ke IP hasil DoH, atau lewat
+proxy jika aktif) sebelum fallback ke jaringan WebView. DoH mendukung wire
+format dan JSON, dengan validasi URL HTTPS, cache TTL, dedup in-flight, tes
+DNS, dan tes blokir doubleclick.net.
