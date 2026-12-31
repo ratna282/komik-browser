@@ -16,6 +16,15 @@ Browser Android pribadi dengan multi-tab, tab pribadi, search engine, riwayat, u
 - **Bookmark, cari di halaman, dan pengaturan browser**: kelola `content://` lokal, pencarian teks di halaman, mode desktop, serta pengaturan browser seperti auto-hide toolbar dan adblock.
 - **Tes koneksi model AI**: tombol **Tes koneksi** di Pengaturan Penerjemah AI menguji Base URL, API key, dan model dari isi form saat ini tanpa harus menyimpan dulu.
 
+## Antarmuka
+
+- **Tema Material 3**: mode Ikuti Sistem, Terang, Gelap, dan Hitam AMOLED (plus Warna Dinamis Android 12+ opsional), token warna semantik bersama, dan komponen kartu/badge/empty-state yang seragam.
+- **Chrome browser ringkas**: toolbar pill 48dp dengan ikon konteks (perisai adblock/gembok/cari), baris chip tab, bar pencarian halaman, mode baca layar penuh, serta bottom nav yang ikut tersembunyi saat toolbar auto-hide.
+- **Menu overflow & tab switcher**: aksi cepat berikon, segmented tab Normal/Pribadi, kartu tab dengan badge aktif, duplikat/tutup 48dp, geser untuk menutup, dan konfirmasi sebelum menutup semua tab pribadi.
+- **Beranda baru**: kotak cari pill, chip aksi cepat, kartu Terbaru, dan speed dial 4 kolom dari bookmark.
+- **Panel penerjemah**: panel bawah dengan drag handle dan status badge, pilihan tema `.txt` + zoom, ringkasan progres, kotak error, mini-bar ber-tooltip, serta overlay komik tekan-tahan untuk melihat teks asli.
+- **Pengaturan & daftar**: pengaturan berkelompok kartu, Adblock/DNS dengan provider DoH dan whitelist ber-undo, dialog proxy M3 dengan toggle password, pengaturan AI 3 kartu, serta riwayat (grup tanggal), unduhan (badge status), dan bookmark dengan pencarian cepat.
+
 ## Prasyarat build
 
 - JDK 17 atau lebih baru (proyek memakai JVM target 17; JDK 21 juga cocok).
