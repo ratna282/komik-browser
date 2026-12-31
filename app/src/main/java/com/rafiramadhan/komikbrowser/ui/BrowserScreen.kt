@@ -31,6 +31,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -49,10 +50,25 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DesktopWindows
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Translate
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -60,6 +76,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -79,7 +96,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.lifecycle.Lifecycle
@@ -373,6 +392,52 @@ fun BrowserScreen(
         focusManager.clearFocus()
         omniboxFocused = false
         controller.navigate(tab.id, resolved)
+    }
+
+    fun reloadOrStopActive() {
+        val tab = activeTab ?: return
+        val view = webViews[tab.id]
+        if (tab.isLoading) {
+            view?.stopLoading()
+            controller.setLoading(tab.id, false)
+        } else {
+            val target = tab.url
+            if (target != null) {
+                showPageTranslator = false
+                forcedReloadTabs.add(tab.id)
+                view?.reload()
+            }
+        }
+    }
+
+    fun toggleBookmarkActive() {
+        val tab = activeTab
+        if (tab?.url != null) onToggleBookmark(tab.url, tab.title)
+    }
+
+    fun shareActiveTab() {
+        val tab = activeTab
+        val url = tab?.url ?: return
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(
+                    BrowserLinks.shareIntent(url, tab.title),
+                    "Bagikan tautan",
+                ),
+            )
+        }
+    }
+
+    fun copyActiveLink() {
+        val url = activeTab?.url ?: return
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Tautan", url)) }
+        showMessage("Tautan disalin.")
+    }
+
+    fun openFindBar() {
+        menuOpen = false
+        findState = FindInPageState(open = true)
     }
 
     fun applyReaderTheme(theme: String, zoom: Int) {
@@ -1118,25 +1183,8 @@ fun BrowserScreen(
                 onMenuDismiss = { menuOpen = false },
                 onBackClick = { activeWebView()?.goBack() },
                 onForwardClick = { activeWebView()?.goForward() },
-                onReloadOrStop = {
-                    val tab = activeTab ?: return@BrowserToolbar
-                    val view = webViews[tab.id]
-                    if (tab.isLoading) {
-                        view?.stopLoading()
-                        controller.setLoading(tab.id, false)
-                    } else {
-                        val target = tab.url
-                        if (target != null) {
-                            showPageTranslator = false
-                            forcedReloadTabs.add(tab.id)
-                            view?.reload()
-                        }
-                    }
-                },
-                onBookmarkClick = {
-                    val tab = activeTab
-                    if (tab?.url != null) onToggleBookmark(tab.url, tab.title)
-                },
+                onReloadOrStop = { reloadOrStopActive() },
+                onBookmarkClick = { toggleBookmarkActive() },
                 onTabsClick = { showTabs = true },
                 siteHost = hostOf(activeTab?.url),
                 adblockEnabled = adblockState.config.enabled,
@@ -1154,25 +1202,85 @@ fun BrowserScreen(
                     readingMode = true
                 },
             ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    MenuQuickAction(
+                        icon = if (activeTab?.url?.let { url -> bookmarks.any { it.url == url } } == true) {
+                            Icons.Default.Bookmark
+                        } else {
+                            Icons.Default.BookmarkBorder
+                        },
+                        label = "Bookmark",
+                        tag = "menu-quick-bookmark",
+                        onClick = {
+                            menuOpen = false
+                            toggleBookmarkActive()
+                        },
+                    )
+                    MenuQuickAction(
+                        icon = Icons.Default.Share,
+                        label = "Bagikan",
+                        tag = "menu-share",
+                        onClick = {
+                            menuOpen = false
+                            shareActiveTab()
+                        },
+                    )
+                    MenuQuickAction(
+                        icon = Icons.Default.ContentCopy,
+                        label = "Salin",
+                        tag = "menu-copy-link",
+                        onClick = {
+                            menuOpen = false
+                            copyActiveLink()
+                        },
+                    )
+                    MenuQuickAction(
+                        icon = Icons.Default.Refresh,
+                        label = "Muat ulang",
+                        tag = "menu-quick-reload",
+                        onClick = {
+                            menuOpen = false
+                            reloadOrStopActive()
+                        },
+                    )
+                    MenuQuickAction(
+                        icon = Icons.Default.Search,
+                        label = "Cari",
+                        tag = "menu-quick-find",
+                        onClick = { openFindBar() },
+                    )
+                }
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
-                    text = { Text("Terjemahkan") },
-                    onClick = { openPageTranslator() },
-                    modifier = Modifier.testTag("menu-translator"),
-                )
-                DropdownMenuItem(
-                    text = { Text("Pengaturan") },
+                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    text = { Text("Pengaturan Aplikasi") },
                     onClick = { menuOpen = false; onOpenSettings() },
                     modifier = Modifier.testTag("menu-settings"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    text = { Text("Pengaturan Browser") },
+                    onClick = { menuOpen = false; onOpenBrowserSettings() },
+                    modifier = Modifier.testTag("menu-browser-settings"),
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Translate, contentDescription = null) },
+                    text = { Text("Terjemahkan halaman") },
+                    onClick = { openPageTranslator() },
+                    modifier = Modifier.testTag("menu-translator"),
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     text = { Text("Cari di halaman") },
-                    onClick = {
-                        menuOpen = false
-                        findState = FindInPageState(open = true)
-                    },
+                    onClick = { openFindBar() },
                     modifier = Modifier.testTag("menu-find-in-page"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
                     text = { Text("Layar penuh baca") },
                     onClick = {
                         menuOpen = false
@@ -1180,11 +1288,34 @@ fun BrowserScreen(
                     },
                     modifier = Modifier.testTag("menu-reading-mode"),
                 )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
-                    text = {
+                    leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
+                    text = { Text("Situs desktop") },
+                    trailingIcon = {
+                        Switch(
+                            checked = settings.desktopMode,
+                            onCheckedChange = null,
+                        )
+                    },
+                    onClick = {
+                        menuOpen = false
+                        onSettingsChange(settings.copy(desktopMode = !settings.desktopMode))
+                        activeTab?.id?.let { forcedReloadTabs.add(it) }
+                        activeWebView()?.reload()
+                    },
+                    modifier = Modifier.testTag("menu-desktop-mode"),
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                    text = { Text("Adblock situs ini") },
+                    trailingIcon = {
                         val host = hostOf(activeTab?.url)
                         val allowed = host != null && adblock?.isWhitelisted(host) == true
-                        Text(if (allowed) "Blokir iklan di situs ini" else "Izinkan situs ini (adblock)")
+                        Switch(
+                            checked = if (host != null) !allowed else adblockState.config.enabled,
+                            onCheckedChange = null,
+                        )
                     },
                     onClick = {
                         menuOpen = false
@@ -1193,11 +1324,13 @@ fun BrowserScreen(
                     modifier = Modifier.testTag("menu-toggle-adblock"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
                     text = { Text("Adblock: ${adblockState.blockedCount} diblokir") },
                     onClick = { menuOpen = false; onOpenAdblockDns() },
                     modifier = Modifier.testTag("menu-adblock-status"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
                     text = { Text("Jeda situs ini") },
                     onClick = {
                         menuOpen = false
@@ -1210,84 +1343,48 @@ fun BrowserScreen(
                     modifier = Modifier.testTag("menu-adblock-pause-site"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
                     text = { Text("Log Blokir") },
                     onClick = { menuOpen = false; onOpenAdblockDns() },
                     modifier = Modifier.testTag("menu-adblock-log"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
                     text = { Text("Pengaturan Adblock & DNS") },
                     onClick = { menuOpen = false; onOpenAdblockDns() },
                     modifier = Modifier.testTag("menu-adblock-settings"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
                     text = { Text("Pengaturan Proxy") },
                     onClick = { menuOpen = false; onOpenProxy() },
                     modifier = Modifier.testTag("menu-proxy-settings"),
                 )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
-                    text = { Text(if (settings.desktopMode) "Matikan situs desktop" else "Situs desktop") },
-                    onClick = {
-                        menuOpen = false
-                        onSettingsChange(settings.copy(desktopMode = !settings.desktopMode))
-                        activeTab?.id?.let { forcedReloadTabs.add(it) }
-                        activeWebView()?.reload()
-                    },
-                    modifier = Modifier.testTag("menu-desktop-mode"),
-                )
-                DropdownMenuItem(
-                    text = { Text("Bagikan") },
-                    onClick = {
-                        menuOpen = false
-                        val tab = activeTab
-                        val url = tab?.url ?: return@DropdownMenuItem
-                        runCatching {
-                            context.startActivity(
-                                Intent.createChooser(
-                                    BrowserLinks.shareIntent(url, tab.title),
-                                    "Bagikan tautan",
-                                ),
-                            )
-                        }
-                    },
-                    modifier = Modifier.testTag("menu-share"),
-                )
-                DropdownMenuItem(
-                    text = { Text("Salin tautan") },
-                    onClick = {
-                        menuOpen = false
-                        val url = activeTab?.url ?: return@DropdownMenuItem
-                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        runCatching { clipboard?.setPrimaryClip(ClipData.newPlainText("Tautan", url)) }
-                        showMessage("Tautan disalin.")
-                    },
-                    modifier = Modifier.testTag("menu-copy-link"),
-                )
-                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
                     text = { Text("Bookmark") },
                     onClick = { menuOpen = false; onOpenBookmarks() },
                     modifier = Modifier.testTag("menu-bookmarks"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
                     text = { Text("Tab pribadi baru") },
                     onClick = { menuOpen = false; onOpenTabPribadi() },
                     modifier = Modifier.testTag("menu-private-tab"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
                     text = { Text("Riwayat") },
                     onClick = { menuOpen = false; onOpenHistory() },
                     modifier = Modifier.testTag("menu-history"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
                     text = { Text("Unduhan") },
                     onClick = { menuOpen = false; onOpenDownloads() },
                     modifier = Modifier.testTag("menu-downloads"),
                 )
-                DropdownMenuItem(
-                    text = { Text("Pengaturan Browser") },
-                    onClick = { menuOpen = false; onOpenBrowserSettings() },
-                    modifier = Modifier.testTag("menu-browser-settings"),
-                )
-
             }
         }
 
@@ -1593,6 +1690,34 @@ fun BrowserScreen(
                 view
             },
             modifier = Modifier.fillMaxSize().background(Color.Black).testTag("fullscreen-view"),
+        )
+    }
+}
+
+@Composable
+private fun MenuQuickAction(
+    icon: ImageVector,
+    label: String,
+    tag: String,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier = Modifier
+            .width(62.dp)
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 6.dp)
+            .testTag(tag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Icon(icon, contentDescription = label, modifier = Modifier.size(24.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

@@ -2,12 +2,14 @@ package com.rafiramadhan.komikbrowser.ui
 
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
 import com.rafiramadhan.komikbrowser.ui.browser.compactAddress
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -90,5 +92,84 @@ class BrowserUiRefinementTest {
         compose.onNodeWithTag("find-close").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("find-input").assertDoesNotExist()
+    }
+
+    @Test fun overflowMenuShowsQuickActionsAndDistinctSettingsLabels() {
+        launch()
+        compose.onNodeWithTag("menu-button").performClick()
+        compose.waitForIdle()
+        listOf(
+            "menu-quick-bookmark",
+            "menu-share",
+            "menu-copy-link",
+            "menu-quick-reload",
+            "menu-quick-find",
+            "menu-settings",
+            "menu-browser-settings",
+            "menu-translator",
+            "menu-find-in-page",
+            "menu-reading-mode",
+            "menu-desktop-mode",
+            "menu-toggle-adblock",
+            "menu-adblock-status",
+            "menu-adblock-pause-site",
+            "menu-adblock-log",
+            "menu-adblock-settings",
+            "menu-proxy-settings",
+            "menu-bookmarks",
+            "menu-private-tab",
+            "menu-history",
+            "menu-downloads",
+        ).forEach { tag -> compose.onNodeWithTag(tag).assertExists() }
+        compose.onNodeWithText("Pengaturan Aplikasi").assertExists()
+        compose.onNodeWithText("Pengaturan Browser").assertExists()
+    }
+
+    @Test fun tabSwitcherSegmentsAndCloseAllPrivateAskForConfirmation() {
+        val vm = launch()
+        compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("tab-switcher").assertExists()
+        compose.onNodeWithText("Tab Normal (1)").assertExists()
+        compose.onNodeWithText("Tab Pribadi (0)").assertExists()
+
+        compose.onNodeWithTag("new-private-tab").performClick()
+        compose.waitForIdle()
+        assertEquals(2, vm.browserController.tabs.value.tabs.size)
+
+        compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Tab Normal (1)").assertExists()
+        compose.onNodeWithText("Tab Pribadi (1)").assertExists()
+
+        compose.onNodeWithTag("tab-close-all-private").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("confirm-dialog").assertExists()
+        compose.onNodeWithTag("confirm-cancel").performClick()
+        compose.waitForIdle()
+        assertEquals(2, vm.browserController.tabs.value.tabs.size)
+
+        compose.onNodeWithTag("tab-close-all-private").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("confirm-action").performClick()
+        compose.waitForIdle()
+        val remaining = vm.browserController.tabs.value.tabs
+        assertEquals(1, remaining.size)
+        assertFalse(remaining.any { it.isPrivate })
+    }
+
+    @Test fun tabSwitcherNewTabButtonOpensTabAndShowsActiveBadge() {
+        val vm = launch()
+        compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("tab-new").performClick()
+        compose.waitForIdle()
+        assertEquals(2, vm.browserController.tabs.value.tabs.size)
+
+        compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        val activeId = vm.browserController.tabs.value.activeTabId!!
+        compose.onNodeWithTag("tab-row-$activeId").assertExists()
+        compose.onNodeWithTag("tab-active-badge-$activeId", useUnmergedTree = true).assertExists()
     }
 }
