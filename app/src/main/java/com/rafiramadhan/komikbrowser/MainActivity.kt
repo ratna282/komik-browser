@@ -14,6 +14,7 @@ import com.rafiramadhan.komikbrowser.settings.SharedPrefsStore
 import com.rafiramadhan.komikbrowser.ui.AppViewModel
 import com.rafiramadhan.komikbrowser.ui.KomikBrowserApp
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
+import com.rafiramadhan.komikbrowser.ui.theme.ThemeMode
 
 class MainActivity : ComponentActivity() {
     internal val appViewModel: AppViewModel by viewModels {
@@ -31,7 +32,11 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         WindowCompat.setDecorFitsSystemWindows(window, false)
         setContent {
-            KomikBrowserTheme {
+            val settings = appViewModel.settings
+            KomikBrowserTheme(
+                themeMode = ThemeMode.fromId(settings.themeMode),
+                dynamicColor = settings.dynamicColor,
+            ) {
                 KomikBrowserApp(viewModel = appViewModel)
             }
         }

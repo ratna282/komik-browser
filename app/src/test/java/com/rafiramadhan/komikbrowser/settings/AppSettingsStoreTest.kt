@@ -39,6 +39,9 @@ class AppSettingsStoreTest {
             proxyEnabled = true,
             autoTranslatePages = true,
             internalDnsEnabled = true,
+            themeMode = "amoled",
+            dynamicColor = true,
+            showTabStrip = false,
         )
 
         store.save(settings)

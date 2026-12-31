@@ -29,6 +29,9 @@ data class BrowserSettings(
     val includeUiAttributes: Boolean = false,
     val translateTitle: Boolean = true,
     val skipLikelyNonComic: Boolean = true,
+    val themeMode: String = "system",
+    val dynamicColor: Boolean = false,
+    val showTabStrip: Boolean = true,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -68,6 +71,9 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("includeUiAttributes", settings.includeUiAttributes)
         .put("translateTitle", settings.translateTitle)
         .put("skipLikelyNonComic", settings.skipLikelyNonComic)
+        .put("themeMode", settings.themeMode)
+        .put("dynamicColor", settings.dynamicColor)
+        .put("showTabStrip", settings.showTabStrip)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -104,6 +110,9 @@ class AppSettingsStore(private val store: KeyValueStore) {
             includeUiAttributes = json.optBoolean("includeUiAttributes", defaults.includeUiAttributes),
             translateTitle = json.optBoolean("translateTitle", defaults.translateTitle),
             skipLikelyNonComic = json.optBoolean("skipLikelyNonComic", defaults.skipLikelyNonComic),
+            themeMode = json.stringOr("themeMode", defaults.themeMode),
+            dynamicColor = json.optBoolean("dynamicColor", defaults.dynamicColor),
+            showTabStrip = json.optBoolean("showTabStrip", defaults.showTabStrip),
         )
     }
 
