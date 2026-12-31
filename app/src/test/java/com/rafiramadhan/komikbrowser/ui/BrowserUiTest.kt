@@ -54,7 +54,7 @@ class BrowserUiTest {
         val (_, vm) = launch()
 
         compose.onNodeWithTag("home-search-input").performTextInput("one piece")
-        compose.onNodeWithText("Cari").performClick()
+        compose.onNodeWithTag("home-search-go").performClick()
         compose.waitForIdle()
 
         assertEquals(

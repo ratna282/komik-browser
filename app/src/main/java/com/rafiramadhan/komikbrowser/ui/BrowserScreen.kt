@@ -1471,6 +1471,11 @@ fun BrowserScreen(
                     onSearch = { navigateActive(it) },
                     onOpenUrl = { navigateActive(it) },
                     onOpenTxtFile = { openTxtLauncher.launch(arrayOf("text/plain")) },
+                    onOpenBookmarks = onOpenBookmarks,
+                    onOpenHistory = onOpenHistory,
+                    onOpenDownloads = onOpenDownloads,
+                    adblockActive = adblockState.config.enabled,
+                    autoTranslateActive = pageState.autoTranslate,
                 )
                 tab.url == null && tab.content == null -> NewTabContent(
                     engine = engine,
@@ -1479,6 +1484,11 @@ fun BrowserScreen(
                     onSearch = { navigateActive(it) },
                     onOpenUrl = { navigateActive(it) },
                     onOpenTxtFile = { openTxtLauncher.launch(arrayOf("text/plain")) },
+                    onOpenBookmarks = onOpenBookmarks,
+                    onOpenHistory = onOpenHistory,
+                    onOpenDownloads = onOpenDownloads,
+                    adblockActive = adblockState.config.enabled,
+                    autoTranslateActive = pageState.autoTranslate,
                 )
                 else -> key(tab.id) {
                     AndroidView(

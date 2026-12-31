@@ -158,6 +158,33 @@ class BrowserUiRefinementTest {
         assertFalse(remaining.any { it.isPrivate })
     }
 
+    @Test fun newTabHomeShowsQuickActionsSpeedDialAndRecentCard() {
+        val vm = launch()
+        compose.runOnIdle {
+            repeat(8) { index ->
+                vm.toggleBookmark("https://site$index.test/page", "Judul $index")
+            }
+            repeat(5) { index ->
+                vm.historyStore.add("https://hist$index.test/page", "Riwayat $index", isPrivate = false)
+            }
+            vm.refreshHistory()
+        }
+        compose.waitForIdle()
+        compose.onNodeWithTag("home-search-input").assertExists()
+        compose.onNodeWithTag("home-search-go").assertExists()
+        compose.onNodeWithTag("txt-open-button").assertExists()
+        compose.onNodeWithTag("home-quick-bookmarks").assertExists()
+        compose.onNodeWithTag("home-quick-history").assertExists()
+        compose.onNodeWithTag("home-quick-downloads").assertExists()
+        repeat(8) { index -> compose.onNodeWithTag("home-bookmark-$index").assertExists() }
+        repeat(5) { index -> compose.onNodeWithTag("home-history-$index").assertExists() }
+        compose.onNodeWithTag("home-history-all", useUnmergedTree = true).assertExists()
+
+        compose.onNodeWithTag("home-quick-history").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Riwayat 4").assertExists()
+    }
+
     @Test fun tabSwitcherNewTabButtonOpensTabAndShowsActiveBadge() {
         val vm = launch()
         compose.onNodeWithTag("tab-count-button").performClick()
