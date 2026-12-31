@@ -17,3 +17,6 @@ Task 3 Ruling: FilterListUpdater does not exist until Task 4; shared AppViewMode
 Task 3: complete (commits 3ee12b3..23f515a, tests: ./gradlew.bat :app:testDebugUnitTest --rerun --console=plain → exit 0 — 26 actionable tasks: 1 executed, 25 up-to-date (log: task-3-tests.log))
 
 Task 4: complete (commits 23f515a..fea656d, tests: ./gradlew.bat :app:testDebugUnitTest --rerun --console=plain → exit 0 — 36 actionable tasks: 1 executed, 35 up-to-date (log: task-4-tests.log))
+
+Task 5 Ruling: AdblockSurrogates returns JS empty body, CSS empty body, GIF 1x1 transparent; AdblockScripts handles cosmetic CSS hiding (with cosmeticHidingEnabled flag), anti-popup guard, and suspicious redirect detection with snackbar "Izinkan sekali". Both integrated into BrowserScreen.shouldInterceptRequest and handle().
+Task 5: complete (commits 4ae9a23..1388fd5, tests: ./gradlew.bat :app:testDebugUnitTest --console=plain → exit 0 — all tests green including AdblockSurrogatesTest & AdblockScriptsTest)
