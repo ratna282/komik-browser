@@ -58,7 +58,19 @@ class PageTranslationController(
             readerTheme = settings.readerTheme,
             readerZoom = settings.readerZoom.coerceIn(MIN_ZOOM, MAX_ZOOM),
             imageConcurrency = settings.imageConcurrency.coerceIn(1, 2),
+            includeUiAttributes = settings.includeUiAttributes,
+            translateTitle = settings.translateTitle,
         )
+    }
+
+    fun setIncludeUiAttributes(enabled: Boolean) {
+        updateSettings { it.copy(includeUiAttributes = enabled) }
+        _state.update { it.copy(includeUiAttributes = enabled) }
+    }
+
+    fun setTranslateTitle(enabled: Boolean) {
+        updateSettings { it.copy(translateTitle = enabled) }
+        _state.update { it.copy(translateTitle = enabled) }
     }
 
     private fun updateSettings(transform: (com.rafiramadhan.komikbrowser.settings.BrowserSettings) -> com.rafiramadhan.komikbrowser.settings.BrowserSettings) {

@@ -5,29 +5,55 @@ import org.json.JSONObject
 import org.json.JSONTokener
 
 object PageScripts {
-    fun collectTextScript(reset: Boolean = true): String = """
+    fun collectTextScript(
+        reset: Boolean = true,
+        includeAttrs: Boolean = false,
+        includeTitle: Boolean = false,
+    ): String = """
         (function() {
           try {
             var doReset = $reset;
+            var includeAttrs = $includeAttrs;
+            var includeTitle = $includeTitle;
             if (doReset) {
               var saved = window.__kbTrOriginal || {};
-              Object.keys(saved).forEach(function(id) {
-                var old = document.querySelector('[data-kb-tr="' + id + '"]');
-                if (old) {
-                  old.innerHTML = saved[id];
+              var marked = document.querySelectorAll('[data-kb-tr]');
+              for (var m = 0; m < marked.length; m++) {
+                var old = marked[m];
+                if (old.__kbTrWrapped && old.parentNode) {
+                  old.parentNode.replaceChild(document.createTextNode(old.__kbTrOriginalText || ''), old);
+                } else {
+                  var oid = old.getAttribute('data-kb-tr');
+                  if (oid !== null && Object.prototype.hasOwnProperty.call(saved, oid)) {
+                    old.innerHTML = saved[oid];
+                  }
                   old.removeAttribute('data-kb-tr');
                 }
-              });
+              }
+              var attrEls = document.querySelectorAll('[data-kb-tr-attr]');
+              for (var a = 0; a < attrEls.length; a++) {
+                var ae = attrEls[a];
+                var amap = (ae.__kbTrAttrMap || {});
+                Object.keys(amap).forEach(function(name) {
+                  try { ae.setAttribute(name, amap[name].orig); } catch (err) {}
+                });
+                ae.removeAttribute('data-kb-tr-attr');
+                try { delete ae.__kbTrAttrMap; } catch (err2) { ae.__kbTrAttrMap = null; }
+              }
+              if (window.__kbTrTitleId !== undefined && window.__kbTrTitleOriginal !== undefined) {
+                try { document.title = window.__kbTrTitleOriginal; } catch (err3) {}
+              }
+              window.__kbTrTitleId = undefined;
               window.__kbTrOriginal = {};
+              window.__kbTrDedupe = {};
+              window.__kbTrNextId = 0;
             }
             if (!window.__kbTrOriginal) window.__kbTrOriginal = {};
-            var selector = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,th,dt,dd,a,button,label,summary,legend';
-            var nodes = Array.prototype.slice.call(document.querySelectorAll(selector));
-            var leaves = Array.prototype.slice.call(document.body ? document.body.querySelectorAll('div,span') : []);
-            leaves.forEach(function(el) {
-              if (el.children.length === 0 && (el.textContent || '').trim().length >= 2) nodes.push(el);
-            });
+            if (!window.__kbTrDedupe) window.__kbTrDedupe = {};
+            if (typeof window.__kbTrNextId !== 'number') window.__kbTrNextId = 0;
             var skipTags = { SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEXTAREA: 1, PRE: 1, CODE: 1 };
+            var selector = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,td,th,dt,dd,a,button,label,summary,legend';
+            void selector;
             function visible(el) {
               if (!el || !el.getClientRects) return false;
               var rects = el.getClientRects();
@@ -38,36 +64,123 @@ object PageScripts {
             }
             function skipped(el) {
               var p = el;
-              while (p && p !== document.body) {
-                if (skipTags[p.tagName]) return true;
+              while (p) {
+                if (p.tagName && skipTags[p.tagName]) return true;
                 if (p.id === 'kb-tr-overlay-root' || p.id === 'kb-reader') return true;
+                if (p.getAttribute && p.getAttribute('data-kb-tr')) return true;
+                if (p.host) { p = p.host; continue; }
+                if (p === document.body) break;
                 p = p.parentElement;
               }
               return false;
             }
-            var chosen = [];
-            var total = 0;
-            nodes.forEach(function(el) {
-              if (!el || el.getAttribute('data-kb-tr')) return;
-              if (chosen.indexOf(el) >= 0) return;
-              for (var i = 0; i < chosen.length; i++) {
-                if (chosen[i].contains(el) || el.contains(chosen[i])) return;
-              }
-              if (!visible(el) || skipped(el)) return;
-              var text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-              if (text.length < 2) return;
-              if (chosen.length >= 80 || total + text.length > 8000) return;
-              chosen.push(el);
-              total += text.length;
-            });
+            function isTranslatable(text) {
+              var t = (text || '').replace(/\s+/g, ' ').trim();
+              if (t.length < 2) return false;
+              if (!/[A-Za-z\u00C0-\u02AF\u0370-\u1FFF\u3040-\u9FFF\uAC00-\uD7AF]/.test(t)) return false;
+              if (/^[0-9]+([.,:\/\-\s][0-9]+)*[%\s]*$/.test(t)) return false;
+              if (/^(https?:\/\/|www\.)\S+/i.test(t)) return false;
+              if (/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t)) return false;
+              return true;
+            }
+            var budgets = { count: 0, chars: 0, maxCount: 80, maxChars: 8000 };
             var texts = [];
-            var base = document.querySelectorAll('[data-kb-tr]').length;
-            chosen.forEach(function(el, index) {
-              var id = String(base + index);
-              el.setAttribute('data-kb-tr', id);
-              window.__kbTrOriginal[id] = el.innerHTML;
-              texts.push((el.textContent || '').replace(/\s+/g, ' ').trim());
-            });
+            function assignId(normalized) {
+              if (Object.prototype.hasOwnProperty.call(window.__kbTrDedupe, normalized)) {
+                return { id: window.__kbTrDedupe[normalized], fresh: false };
+              }
+              if (budgets.count >= budgets.maxCount || budgets.chars + normalized.length > budgets.maxChars) {
+                return null;
+              }
+              var id = String(window.__kbTrNextId);
+              window.__kbTrNextId = window.__kbTrNextId + 1;
+              window.__kbTrDedupe[normalized] = id;
+              budgets.count = budgets.count + 1;
+              budgets.chars = budgets.chars + normalized.length;
+              texts.push(normalized);
+              return { id: id, fresh: true };
+            }
+            function wrapTextNode(node) {
+              var parent = node.parentNode;
+              if (!parent) return;
+              var el = node.parentElement;
+              if (!el || skipped(el) || !visible(el)) return;
+              var normalized = (node.nodeValue || '').replace(/\s+/g, ' ').trim();
+              if (!isTranslatable(normalized)) return;
+              if (parent.tagName === 'TITLE') return;
+              var assigned = assignId(normalized);
+              if (!assigned) return;
+              var span = document.createElement('span');
+              span.setAttribute('data-kb-tr', assigned.id);
+              span.__kbTrWrapped = true;
+              span.__kbTrOriginalText = node.nodeValue || '';
+              span.textContent = node.nodeValue || '';
+              parent.replaceChild(span, node);
+            }
+            var visitedRoots = [];
+            function walk(root) {
+              if (!root) return;
+              for (var r = 0; r < visitedRoots.length; r++) { if (visitedRoots[r] === root) return; }
+              visitedRoots.push(root);
+              var nodes = root.childNodes || [];
+              for (var i = 0; i < nodes.length; i++) {
+                var node = nodes[i];
+                if (node.nodeType === 3) {
+                  wrapTextNode(node);
+                } else if (node.nodeType === 1) {
+                  var tag = node.tagName;
+                  if (tag === 'IFRAME') {
+                    try {
+                      if (node.contentDocument) walk(node.contentDocument);
+                    } catch (e) {}
+                    continue;
+                  }
+                  if (skipTags[tag]) continue;
+                  if (node.id === 'kb-tr-overlay-root' || node.id === 'kb-reader') continue;
+                  if (node.shadowRoot) walk(node.shadowRoot);
+                  walk(node);
+                }
+              }
+            }
+            walk(document);
+
+            if (includeAttrs === true) {
+              var attrNames = ['placeholder', 'title', 'alt', 'aria-label'];
+              var els = document.querySelectorAll('input,textarea,img,[placeholder],[title],[alt],[aria-label]');
+              for (var ei = 0; ei < els.length; ei++) {
+                var e = els[ei];
+                if (e.id === 'kb-tr-overlay-root' || e.id === 'kb-reader') continue;
+                if (e.hasAttribute('data-kb-tr')) continue;
+                if (!visible(e)) continue;
+                var names = attrNames.slice();
+                if (e.tagName === 'INPUT' && (e.type === 'button' || e.type === 'submit' || e.type === 'reset' || e.type === 'text' || e.type === 'search')) {
+                  names.push('value');
+                }
+                for (var ni = 0; ni < names.length; ni++) {
+                  var attr = names[ni];
+                  if (!e.hasAttribute(attr)) continue;
+                  var value = e.getAttribute(attr) || '';
+                  var norm = value.replace(/\s+/g, ' ').trim();
+                  if (!isTranslatable(norm)) continue;
+                  var aAssigned = assignId(norm);
+                  if (!aAssigned) continue;
+                  e.setAttribute('data-kb-tr-attr', '1');
+                  if (!e.__kbTrAttrMap) e.__kbTrAttrMap = {};
+                  e.__kbTrAttrMap[attr] = { id: aAssigned.id, orig: value };
+                }
+              }
+            }
+
+            if (includeTitle === true && window.__kbTrTitleId === undefined && document.title) {
+              var titleNorm = document.title.replace(/\s+/g, ' ').trim();
+              if (isTranslatable(titleNorm)) {
+                var tAssigned = assignId(titleNorm);
+                if (tAssigned) {
+                  window.__kbTrTitleId = tAssigned.id;
+                  window.__kbTrTitleOriginal = document.title;
+                }
+              }
+            }
             return JSON.stringify(texts);
           } catch (e) {
             return JSON.stringify([]);
@@ -93,6 +206,27 @@ object PageScripts {
                     if (typeof text === 'string' && text.length > 0) el.textContent = text;
                   }
                 }
+                var attrEls = document.querySelectorAll('[data-kb-tr-attr]');
+                for (var a = 0; a < attrEls.length; a++) {
+                  var ae = attrEls[a];
+                  var amap = (ae.__kbTrAttrMap || {});
+                  Object.keys(amap).forEach(function(attrName) {
+                    var aeId = parseInt(amap[attrName].id, 10);
+                    if (!isNaN(aeId) && aeId >= 0 && aeId < translations.length) {
+                      var attrText = translations[aeId];
+                      if (typeof attrText === 'string' && attrText.length > 0) {
+                        try { ae.setAttribute(attrName, attrText); } catch (err) {}
+                      }
+                    }
+                  });
+                }
+                if (window.__kbTrTitleId !== undefined) {
+                  var tid = parseInt(window.__kbTrTitleId, 10);
+                  if (!isNaN(tid) && tid >= 0 && tid < translations.length) {
+                    var tText = translations[tid];
+                    if (typeof tText === 'string' && tText.length > 0) document.title = tText;
+                  }
+                }
                 return true;
               } catch (e) {
                 return false;
@@ -108,13 +242,33 @@ object PageScripts {
             var els = document.querySelectorAll('[data-kb-tr]');
             for (var i = 0; i < els.length; i++) {
               var el = els[i];
+              if (el.__kbTrWrapped && el.parentNode) {
+                el.parentNode.replaceChild(document.createTextNode(el.__kbTrOriginalText || ''), el);
+                continue;
+              }
               var id = el.getAttribute('data-kb-tr');
               if (id !== null && Object.prototype.hasOwnProperty.call(saved, id)) {
                 el.innerHTML = saved[id];
               }
               el.removeAttribute('data-kb-tr');
             }
+            var attrEls = document.querySelectorAll('[data-kb-tr-attr]');
+            for (var a = 0; a < attrEls.length; a++) {
+              var ae = attrEls[a];
+              var amap = (ae.__kbTrAttrMap || {});
+              Object.keys(amap).forEach(function(name) {
+                try { ae.setAttribute(name, amap[name].orig); } catch (err) {}
+              });
+              ae.removeAttribute('data-kb-tr-attr');
+              try { delete ae.__kbTrAttrMap; } catch (err2) { ae.__kbTrAttrMap = null; }
+            }
+            if (window.__kbTrTitleId !== undefined && window.__kbTrTitleOriginal !== undefined) {
+              try { document.title = window.__kbTrTitleOriginal; } catch (err3) {}
+            }
+            window.__kbTrTitleId = undefined;
             window.__kbTrOriginal = {};
+            window.__kbTrDedupe = {};
+            window.__kbTrNextId = 0;
             return true;
           } catch (e) {
             return false;
@@ -174,6 +328,8 @@ object PageScripts {
                 if (current.length > 0) paras.push(current.join('\n').trim());
                 paras = paras.filter(function(text) { return text.length > 0; });
                 window.__kbTrOriginal = {};
+                window.__kbTrDedupe = {};
+                window.__kbTrNextId = 0;
                 window.__kbPlainOriginals = {};
                 document.body.innerHTML = '';
                 var reader = document.createElement('div');

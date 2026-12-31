@@ -26,6 +26,8 @@ data class BrowserSettings(
     val readerTheme: String = "default",
     val readerZoom: Int = 100,
     val imageConcurrency: Int = 2,
+    val includeUiAttributes: Boolean = false,
+    val translateTitle: Boolean = true,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -62,6 +64,8 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("readerTheme", settings.readerTheme)
         .put("readerZoom", settings.readerZoom)
         .put("imageConcurrency", settings.imageConcurrency)
+        .put("includeUiAttributes", settings.includeUiAttributes)
+        .put("translateTitle", settings.translateTitle)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -95,6 +99,8 @@ class AppSettingsStore(private val store: KeyValueStore) {
             readerTheme = json.stringOr("readerTheme", defaults.readerTheme),
             readerZoom = json.optInt("readerZoom", defaults.readerZoom),
             imageConcurrency = json.optInt("imageConcurrency", defaults.imageConcurrency).coerceIn(1, 2),
+            includeUiAttributes = json.optBoolean("includeUiAttributes", defaults.includeUiAttributes),
+            translateTitle = json.optBoolean("translateTitle", defaults.translateTitle),
         )
     }
 

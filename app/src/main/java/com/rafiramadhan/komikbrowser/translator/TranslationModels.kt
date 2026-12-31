@@ -78,6 +78,8 @@ data class PageTranslationState(
     val autoTranslate: Boolean = false,
     val restoredForCurrentLoad: Boolean = false,
     val imageConcurrency: Int = 2,
+    val includeUiAttributes: Boolean = false,
+    val translateTitle: Boolean = true,
 )
 
 data class TranslatorUiState(

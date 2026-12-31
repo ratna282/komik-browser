@@ -197,4 +197,48 @@ class PageScriptsTest {
         assertEquals(DomMarkerState(), PageScripts.parseDomMarker("null"))
         assertEquals(DomMarkerState(), PageScripts.parseDomMarker("garbage"))
     }
+
+    @Test fun collectTextWrapsTextNodesInlineMarkupAndRestoresCleanly() {
+        val collect = PageScripts.collectTextScript()
+        assertTrue(collect.contains("__kbTrWrapped"))
+        assertTrue(collect.contains("replaceChild"))
+        assertTrue(collect.contains("createTextNode"))
+        assertTrue(collect.contains("__kbTrOriginalText"))
+        assertTrue(collect.contains("data-kb-tr-attr"))
+        val restore = PageScripts.restoreTextScript()
+        assertTrue(restore.contains("__kbTrWrapped"))
+        assertTrue(restore.contains("__kbTrOriginalText"))
+        assertTrue(restore.contains("createTextNode"))
+        assertTrue(restore.contains("data-kb-tr-attr"))
+    }
+
+    @Test fun collectTextUsesMonotonicIdsDedupeAndNoHardCap() {
+        val collect = PageScripts.collectTextScript()
+        assertTrue(collect.contains("__kbTrNextId"))
+        assertTrue(collect.contains("__kbTrDedupe"))
+        assertTrue(collect.contains("window.__kbTrNextId = window.__kbTrNextId + 1"))
+        assertFalse(collect.contains("chosen.length >= 80"))
+        assertTrue(collect.contains("maxCount: 80"))
+    }
+
+    @Test fun collectTextCoversSameOriginIframesShadowDomAttrsFiltersAndTitle() {
+        val collect = PageScripts.collectTextScript(includeAttrs = true, includeTitle = true)
+        assertTrue(collect.contains("contentDocument"))
+        assertTrue(collect.contains("shadowRoot"))
+        assertTrue(collect.contains("placeholder"))
+        assertTrue(collect.contains("aria-label"))
+        assertTrue(collect.contains("isTranslatable"))
+        assertTrue(collect.contains("https?"))
+        assertTrue(collect.contains("@"))
+        assertTrue(collect.contains("document.title"))
+        assertTrue(collect.contains("__kbTrTitleId"))
+        assertTrue(collect.contains("var includeAttrs = true"))
+        assertTrue(collect.contains("var includeTitle = true"))
+        val defaults = PageScripts.collectTextScript()
+        assertTrue(defaults.contains("var includeAttrs = false"))
+        assertTrue(defaults.contains("var includeTitle = false"))
+        val apply = PageScripts.applyTranslationsScript(listOf("Halo"))
+        assertTrue(apply.contains("__kbTrTitleId"))
+        assertTrue(apply.contains("data-kb-tr-attr"))
+    }
 }

@@ -386,7 +386,12 @@ fun BrowserScreen(
             } else {
                 val collected = mutableListOf<String>()
                 fun fetchNext(reset: Boolean) {
-                    view.evaluateJavascript(PageScripts.collectTextScript(reset = reset)) { batchRaw ->
+                    val script = PageScripts.collectTextScript(
+                        reset = reset,
+                        includeAttrs = target.state.value.includeUiAttributes,
+                        includeTitle = target.state.value.translateTitle,
+                    )
+                    view.evaluateJavascript(script) { batchRaw ->
                         if (!stillValid()) return@evaluateJavascript
                         val batch = PageScripts.parseTextBlocks(batchRaw)
                         collected += batch
@@ -1490,7 +1495,8 @@ internal fun canStartAutoTranslation(
     imageBatchRunning: Boolean,
 ): Boolean = autoTranslate && !isLoading && !imageBatchRunning
 
-private const val MAX_COLLECTED_TEXT_BLOCKS = 2000
+/** Paging aman per batch (80 blok) tanpa batas keras lama 2.000 blok. */
+private const val MAX_COLLECTED_TEXT_BLOCKS = 50_000
 private const val INTERNAL_DNS_TIMEOUT_MS = 15_000L
 
 private const val DESKTOP_USER_AGENT =

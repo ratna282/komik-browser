@@ -577,6 +577,17 @@ class PageTranslationControllerTest {
         assertFalse(controller.state.value.restoredForCurrentLoad)
     }
 
+    @Test fun uiAttributeAndTitleOptionsPersist() = runTest {
+        val first = newController()
+        assertFalse(first.state.value.includeUiAttributes)
+        assertTrue(first.state.value.translateTitle)
+        first.setIncludeUiAttributes(true)
+        first.setTranslateTitle(false)
+        val second = newController()
+        assertTrue(second.state.value.includeUiAttributes)
+        assertFalse(second.state.value.translateTitle)
+    }
+
     @Test fun shouldAutoTranslateAndMismatchHint() {
         assertTrue(PageTranslationController.shouldAutoTranslate("https://komik.test/ch1"))
         assertTrue(PageTranslationController.shouldAutoTranslate("http://komik.test/ch1"))
