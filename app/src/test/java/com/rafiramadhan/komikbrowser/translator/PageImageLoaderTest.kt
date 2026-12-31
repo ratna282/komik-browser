@@ -137,6 +137,40 @@ class PageImageLoaderTest {
         assertEquals(PageImageLoader.BLOCKED_ADBLOCK_CODE, (urlError as AiException).code)
     }
 
+    @Test fun loadsDataImageUriWithoutNetwork() {
+        val png = byteArrayOf(1, 2, 3, 4)
+        val encoded = android.util.Base64.encodeToString(png, android.util.Base64.NO_WRAP)
+        val result = runBlocking {
+            loader.load("data:image/png;base64,$encoded", null, null, null)
+        }
+        assertArrayEquals(png, result.bytes)
+        assertEquals("image/png", result.mimeType)
+        assertEquals(0, server.requestCount)
+    }
+
+    @Test fun rejectsInvalidOversizedSvgAndAnimatedGifDataUris() {
+        val bad = listOf(
+            "data:image/png;base64,!!!",
+            "data:text/html;base64,AAAA",
+            "data:image/png;base64," + android.util.Base64.encodeToString(
+                ByteArray(PageImageLoader.MAX_BYTES + 1),
+                android.util.Base64.NO_WRAP,
+            ),
+            "data:image/svg+xml;base64," + android.util.Base64.encodeToString("<svg/>".toByteArray(), android.util.Base64.NO_WRAP),
+            "data:image/gif;base64," + android.util.Base64.encodeToString(
+                byteArrayOf('G'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), '8'.code.toByte(), '9'.code.toByte(), 'a'.code.toByte(),
+                    1, 0, 1, 0, 0, 0, 0, 0x21, 0xF9.toByte(), 4, 0, 0, 0, 0, 0, 0, 0x21, 0xF9.toByte(), 4, 0, 0, 0, 0, 0, 0, 0x3B),
+                android.util.Base64.NO_WRAP,
+            ),
+        )
+        bad.forEach { url ->
+            val error = runCatching { runBlocking { loader.load(url, null, null, null) } }.exceptionOrNull()
+            assertTrue("url=$url", error is AiException)
+        }
+        assertEquals(0, server.requestCount)
+        assertTrue(PageImageLoader.isAnimatedGif(byteArrayOf('G'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 0, 0, 0, 0, 0, 0x21, 0xF9.toByte(), 0, 0x21, 0xF9.toByte())))
+    }
+
     @Test fun retriesWithoutRefererOn403AndReturnsImage() {
         server.enqueue(MockResponse().setResponseCode(403).setBody("forbidden"))
         server.enqueue(

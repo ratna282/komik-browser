@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -13,10 +14,13 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 class PageTranslationController(
     private val scope: CoroutineScope,
@@ -36,6 +40,18 @@ class PageTranslationController(
     private var imageJob: Job? = null
     @Volatile private var backgroundPaused = false
     @Volatile private var isBackgroundTab = false
+    @Volatile private var rateLimitedToSingle = false
+    private val sessionRequests = AtomicInteger(0)
+    private val sessionCacheHits = AtomicInteger(0)
+
+    private fun syncSessionCounters() {
+        _state.update {
+            it.copy(
+                sessionRequests = sessionRequests.get(),
+                sessionCacheHits = sessionCacheHits.get(),
+            )
+        }
+    }
 
     fun setTabActive(active: Boolean) {
         isBackgroundTab = !active
@@ -60,6 +76,7 @@ class PageTranslationController(
             imageConcurrency = settings.imageConcurrency.coerceIn(1, 2),
             includeUiAttributes = settings.includeUiAttributes,
             translateTitle = settings.translateTitle,
+            skipLikelyNonComic = settings.skipLikelyNonComic,
         )
     }
 
@@ -214,8 +231,14 @@ class PageTranslationController(
         val missing = mutableListOf<Int>()
         blocks.forEachIndexed { index, block ->
             val hit = cache?.let { it.getText(it.textKey(block, ai.targetLanguage, ai.styleInstruction)) }
-            if (!hit.isNullOrBlank()) cached[index] = hit else missing += index
+            if (!hit.isNullOrBlank()) {
+                cached[index] = hit
+                sessionCacheHits.incrementAndGet()
+            } else {
+                missing += index
+            }
         }
+        syncSessionCounters()
         if (missing.isEmpty()) {
             _state.update {
                 it.copy(
@@ -247,7 +270,9 @@ class PageTranslationController(
             accumulated.putAll(cached)
             try {
                 chunks.forEachIndexed { chunkIndex, chunk ->
+                    sessionRequests.incrementAndGet()
                     val result = gateway.translatePageText(ai, chunk.blocks)
+                    syncSessionCounters()
                     if (version != textVersion) return@launch
                     result.forEachIndexed { localIndex, translated ->
                         val text = translated?.trim()
@@ -353,6 +378,36 @@ class PageTranslationController(
         }
     }
 
+    /**
+     * Gabungkan gambar baru hasil observer dinamis (lazy-load/viewport) tanpa menghapus
+     * status gambar yang sudah selesai. Mengembalikan jumlah gambar baru yang ditambahkan.
+     */
+    fun mergeImages(images: List<PageImage>): Int {
+        val current = _state.value
+        if (current.imageBatchRunning) return 0
+        val known = current.images.map { it.key.ifEmpty { it.src } }.toSet()
+        val added = images.filter { it.key.ifEmpty { it.src } !in known }
+        if (added.isEmpty()) return 0
+        val startIndex = current.images.size
+        val merged = current.images + added
+        val items = current.imageItems + added.mapIndexed { i, image ->
+            PageImageItem(startIndex + i, image, ImageItemStatus.PENDING)
+        }
+        _state.update {
+            it.copy(
+                images = merged,
+                imageItems = items,
+                imageProgressTotal = maxOf(it.imageProgressTotal, merged.size),
+            )
+        }
+        return added.size
+    }
+
+    fun setSkipLikelyNonComic(enabled: Boolean) {
+        updateSettings { it.copy(skipLikelyNonComic = enabled) }
+        _state.update { it.copy(skipLikelyNonComic = enabled) }
+    }
+
     fun setVisibleOnly(visibleOnly: Boolean) {
         updateSettings { it.copy(translationVisibleOnly = visibleOnly) }
         _state.update { it.copy(visibleOnly = visibleOnly) }
@@ -394,7 +449,13 @@ class PageTranslationController(
     ) {
         invalidateImage()
         val current = _state.value
-        val targets = current.images.indices.filter { !onlyVisible || current.images[it].visible }
+        rateLimitedToSingle = false
+        val targets = current.images.indices
+            .filter { index ->
+                val image = current.images[index]
+                (!onlyVisible || image.visible) && !(current.skipLikelyNonComic && image.likelyNonComic)
+            }
+            .sortedWith(compareByDescending<Int> { current.images[it].visible })
         if (targets.isEmpty()) {
             _state.update {
                 it.copy(
@@ -418,6 +479,9 @@ class PageTranslationController(
         val version = imageVersion
         val allowedSlots = if (isBackgroundTab) 1 else current.imageConcurrency.coerceIn(1, 2)
         val localLimit = Semaphore(allowedSlots)
+        val singleGate = Mutex()
+        val lock = Any()
+        val inFlight = mutableMapOf<String, CompletableDeferred<PageImageItem>>()
         _state.update {
             it.copy(
                 imageItems = items,
@@ -425,11 +489,11 @@ class PageTranslationController(
                 imageProgressTotal = targets.size,
                 imageProgressDone = 0,
                 imageProgressFailed = 0,
+                isThrottledToSingle = false,
                 error = null,
             )
         }
         imageJob = scope.launch {
-            val lock = Any()
             var done = 0
             var failed = 0
             try {
@@ -440,26 +504,62 @@ class PageTranslationController(
                                 localLimit.withPermit {
                                     if (version != imageVersion) return@launch
                                     while (backgroundPaused && version == imageVersion) delay(100)
-                                    val image = current.images.getOrNull(index) ?: return@launch
-                                    updateImageItem(version, index) {
-                                        it.copy(status = ImageItemStatus.TRANSLATING, blocks = emptyList(), error = null)
-                                    }
-                                    val outcome = withTimeoutOrNull(imageTimeoutMs) {
-                                        processImage(version, index, image, referer, userAgent, cookie)
-                                    }
                                     if (version != imageVersion) return@launch
-                                    var failedNow = false
-                                    if (outcome == null) {
-                                        failedNow = true
-                                        updateImageItem(version, index) {
-                                            it.copy(status = ImageItemStatus.ERROR, error = IMAGE_TIMEOUT_MESSAGE)
+                                    val image = current.images.getOrNull(index) ?: return@launch
+                                    suspend fun handle(): PageImageItem? {
+                                        // In-flight coalescing: URL identik berbagi satu hasil pemrosesan.
+                                        val existing = synchronized(lock) { inFlight[image.src] }
+                                        if (existing != null) {
+                                            val shared = existing.await()
+                                            if (version != imageVersion) return null
+                                            return shared.copy(index = index, image = image)
                                         }
-                                    } else {
-                                        if (outcome.status == ImageItemStatus.ERROR) failedNow = true
+                                        val gate = CompletableDeferred<PageImageItem>()
+                                        synchronized(lock) { inFlight[image.src] = gate }
                                         updateImageItem(version, index) {
-                                            it.copy(status = outcome.status, blocks = outcome.blocks, error = outcome.error)
+                                            it.copy(
+                                                status = ImageItemStatus.TRANSLATING,
+                                                blocks = emptyList(),
+                                                error = null,
+                                                errorCode = null,
+                                            )
                                         }
+                                        val processed = withTimeoutOrNull(imageTimeoutMs) {
+                                            processImage(version, index, image, referer, userAgent, cookie)
+                                        } ?: PageImageItem(
+                                            index = index,
+                                            image = image,
+                                            status = ImageItemStatus.ERROR,
+                                            error = IMAGE_TIMEOUT_MESSAGE,
+                                        )
+                                        if (version != imageVersion) {
+                                            gate.cancel()
+                                            return null
+                                        }
+                                        gate.complete(processed)
+                                        return processed
                                     }
+                                    // Setelah HTTP 429, sisa batch berjalan serial (efektif 1 worker).
+                                    val outcome = if (rateLimitedToSingle) {
+                                        singleGate.withLock { handle() }
+                                    } else {
+                                        handle()
+                                    } ?: return@launch
+                                    if (version != imageVersion) return@launch
+                                    val failedNow = outcome.status == ImageItemStatus.ERROR
+                                    if (outcome.errorCode == RATE_LIMIT_CODE || outcome.error?.startsWith("HTTP 429") == true) {
+                                        rateLimitedToSingle = true
+                                        _state.update { if (version == imageVersion) it.copy(isThrottledToSingle = true) else it }
+                                    }
+                                    updateImageItem(version, index) {
+                                        it.copy(
+                                            status = outcome.status,
+                                            blocks = outcome.blocks,
+                                            error = outcome.error,
+                                            errorCode = outcome.errorCode,
+                                        )
+                                    }
+                                    syncSessionCounters()
                                     val doneSnapshot: Int
                                     val failedSnapshot: Int
                                     synchronized(lock) {
@@ -515,37 +615,98 @@ class PageTranslationController(
             val fullKey = cache?.imageKey(loaded.bytes)
             val cachedFull = if (cache != null && fullKey != null) cache.getImage(fullKey) else null
             if (cachedFull != null) {
+                sessionCacheHits.incrementAndGet()
                 return if (cachedFull.isEmpty()) {
                     PageImageItem(index, image, ImageItemStatus.NO_TEXT)
                 } else {
                     PageImageItem(index, image, ImageItemStatus.DONE, cachedFull)
                 }
             }
-            val bitmap = BitmapFactory.decodeByteArray(loaded.bytes, 0, loaded.bytes.size)
-                ?: throw AiException(IMAGE_DECODE_ERROR)
-            val slices = ImageSlicer.plan(bitmap.width, bitmap.height)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(loaded.bytes, 0, loaded.bytes.size, bounds)
+            val fullWidth = bounds.outWidth
+            val fullHeight = bounds.outHeight
+            if (fullWidth <= 0 || fullHeight <= 0) throw AiException(IMAGE_DECODE_ERROR)
+            val slices = ImageSlicer.plan(fullWidth, fullHeight)
             if (slices.isEmpty()) {
                 if (cache != null && fullKey != null) cache.putImage(fullKey, emptyList())
                 return PageImageItem(index, image, ImageItemStatus.NO_TEXT)
             }
+            var fullBitmap: Bitmap? = null
+            fun fallbackSlice(slice: ImageSlice): Bitmap? {
+                if (fullBitmap == null) {
+                    fullBitmap = BitmapFactory.decodeByteArray(loaded.bytes, 0, loaded.bytes.size)
+                }
+                val base = fullBitmap ?: return null
+                val cropped = ImageSlicer.crop(base, slice)
+                if (cropped.width > ImageSlicer.MAX_WIDTH) {
+                    val ratio = ImageSlicer.MAX_WIDTH.toFloat() / cropped.width.toFloat()
+                    val scaled = Bitmap.createScaledBitmap(
+                        cropped,
+                        ImageSlicer.MAX_WIDTH,
+                        (cropped.height * ratio).toInt().coerceAtLeast(1),
+                        true,
+                    )
+                    if (scaled !== cropped) cropped.recycle()
+                    return scaled
+                }
+                return cropped
+            }
             val merged = mutableListOf<TranslationBlock>()
-            slices.forEach { slice ->
-                if (version != imageVersion) return PageImageItem(index, image)
-                val cropped = ImageSlicer.crop(bitmap, slice)
-                val sliceBytes = compressJpeg(cropped)
-                val sliceKey = cache?.imageKey(sliceBytes)
-                val cachedSlice = if (cache != null && sliceKey != null) cache.getImage(sliceKey) else null
-                val blocks = if (cachedSlice != null) {
-                    cachedSlice
-                } else {
-                    val result = detector.detect(ai, sliceBytes, "image/jpeg", cropped.width, cropped.height)
-                    val detected = if (result.hasText) result.blocks else emptyList()
-                    if (cache != null && sliceKey != null) cache.putImage(sliceKey, detected)
-                    detected
+            try {
+                slices.forEach { slice ->
+                    if (version != imageVersion) return PageImageItem(index, image)
+                    var cropped = ImageSlicer.decodeRegion(loaded.bytes, slice)
+                    if (cropped != null && ImageSlicer.isBlank(cropped)) {
+                        // Verifikasi ulang lewat decode penuh (some decoders return blank region).
+                        cropped.recycle()
+                        cropped = null
+                    }
+                    if (cropped == null) {
+                        cropped = fallbackSlice(slice) ?: throw AiException(IMAGE_DECODE_ERROR)
+                    }
+                    try {
+                        if (ImageSlicer.isBlank(cropped)) {
+                            return@forEach
+                        }
+                        val sliceBytes = compressJpeg(cropped)
+                        val sliceKey = cache?.imageKey(sliceBytes)
+                        val cachedSlice = if (cache != null && sliceKey != null) cache.getImage(sliceKey) else null
+                        val blocks = if (cachedSlice != null) {
+                            sessionCacheHits.incrementAndGet()
+                            cachedSlice
+                        } else {
+                            sessionRequests.incrementAndGet()
+                            val result = detector.detect(ai, sliceBytes, "image/jpeg", cropped.width, cropped.height)
+                            val detected = if (result.hasText) result.blocks else emptyList()
+                            if (cache != null && sliceKey != null) cache.putImage(sliceKey, detected)
+                            detected
+                        }
+                        if (blocks.isNotEmpty()) {
+                            val fx = slice.width.toFloat() / cropped.width.coerceAtLeast(1).toFloat()
+                            val fy = slice.height.toFloat() / cropped.height.coerceAtLeast(1).toFloat()
+                            val scaledBlocks = if (fx != 1f || fy != 1f) {
+                                blocks.map { block ->
+                                    block.copy(
+                                        rect = BlockRect(
+                                            block.rect.left * fx,
+                                            block.rect.top * fy,
+                                            block.rect.right * fx,
+                                            block.rect.bottom * fy,
+                                        ),
+                                    )
+                                }
+                            } else {
+                                blocks
+                            }
+                            ImageSlicer.mergeInto(merged, scaledBlocks, slice, fullWidth, fullHeight)
+                        }
+                    } finally {
+                        cropped.recycle()
+                    }
                 }
-                if (blocks.isNotEmpty()) {
-                    ImageSlicer.mergeInto(merged, blocks, slice, bitmap.width, bitmap.height)
-                }
+            } finally {
+                fullBitmap?.recycle()
             }
             val finalBlocks = merged.toList()
             if (cache != null && fullKey != null) cache.putImage(fullKey, finalBlocks)
@@ -557,11 +718,13 @@ class PageTranslationController(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val code = (e as? AiException)?.code ?: if (e.message?.startsWith("HTTP 429") == true) RATE_LIMIT_CODE else null
             PageImageItem(
                 index = index,
                 image = image,
                 status = ImageItemStatus.ERROR,
                 error = e.message ?: "Gagal menerjemahkan gambar.",
+                errorCode = code,
             )
         }
     }
@@ -647,5 +810,6 @@ class PageTranslationController(
         const val IMAGE_TIMEOUT_MS = 8000L
         const val IMAGE_TIMEOUT_MESSAGE = "Gambar dilewati: waktu habis."
         const val IMAGE_DECODE_ERROR = "Gambar tidak dapat dibaca."
+        const val RATE_LIMIT_CODE = "HTTP_429"
     }
 }

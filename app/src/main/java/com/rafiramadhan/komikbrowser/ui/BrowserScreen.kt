@@ -663,9 +663,36 @@ fun BrowserScreen(
     LaunchedEffect(pageState.imageItems, activeTab?.id) {
         if (!canApplyTranslationsOnTab(activeTab?.id, activeSession?.tabId)) return@LaunchedEffect
         val overlays = doneImageItems.map { item ->
-            PageImageOverlay(item.image.src, item.blocks, item.index)
+            PageImageOverlay(item.image.src, item.blocks, item.index, item.image.key)
         }
         activeWebView()?.evaluateJavascript(PageScripts.applyImageOverlayScript(overlays)) { }
+    }
+
+    // Observer dinamis: gambar lazy / masuk viewport saat visibleOnly diantrekan bertahap (throttle ~1,2 dtk).
+    val shouldObserveImages = pageState.images.isNotEmpty() && pageState.visibleOnly &&
+        (pageState.mode == PageTranslationMode.IMAGE || pageState.mode == PageTranslationMode.ALL)
+    LaunchedEffect(activeTab?.id, shouldObserveImages) {
+        if (!shouldObserveImages) return@LaunchedEffect
+        val tabId = activeTab?.id ?: return@LaunchedEffect
+        val view = activeWebView() ?: return@LaunchedEffect
+        view.evaluateJavascript(PageScripts.dynamicImageObserverScript()) { }
+        try {
+            while (true) {
+                kotlinx.coroutines.delay(1200)
+                if (!tabStillValid(tabId, null)) break
+                view.evaluateJavascript(PageScripts.collectImagesScript()) { raw ->
+                    if (!tabStillValid(tabId, null)) return@evaluateJavascript
+                    val st = translator.state.value
+                    if (st.imageBatchRunning) return@evaluateJavascript
+                    val added = translator.mergeImages(PageScripts.parseImages(raw))
+                    if (added > 0 && st.autoTranslate) {
+                        translateImagesFromPanel(true)
+                    }
+                }
+            }
+        } finally {
+            view.evaluateJavascript(PageScripts.removeDynamicImageObserverScript()) { }
+        }
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current

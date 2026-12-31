@@ -94,6 +94,26 @@ class ImageSlicerTest {
         assertEquals("Other", merged[1].translated)
     }
 
+    @Test fun decodeRegionDownscalesWideImagesAndBlankDetectionWorks() {
+        val wide = Bitmap.createBitmap(3000, 900, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(wide)
+        canvas.drawColor(android.graphics.Color.WHITE)
+        val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
+        for (x in 0 until 3000 step 60) canvas.drawRect(x.toFloat(), 0f, (x + 30).toFloat(), 900f, paint)
+        val out = java.io.ByteArrayOutputStream()
+        wide.compress(Bitmap.CompressFormat.PNG, 100, out)
+        val bytes = out.toByteArray()
+
+        val decoded = ImageSlicer.decodeRegion(bytes, ImageSlice(0, 900, 3000))
+        assertTrue(decoded != null)
+        assertTrue(decoded!!.width <= ImageSlicer.MAX_WIDTH)
+        assertFalse(ImageSlicer.isBlank(wide))
+
+        val solid = Bitmap.createBitmap(200, 200, Bitmap.Config.ARGB_8888)
+        solid.eraseColor(android.graphics.Color.WHITE)
+        assertTrue(ImageSlicer.isBlank(solid))
+    }
+
     @Test fun blocksOutsideFullImageRangeAreClamped() {
         val slice = ImageSlice(0, 100, 100)
         val block = TranslationBlock(BlockRect(-10f, -10f, 500f, 500f), "A", "B")

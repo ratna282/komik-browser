@@ -19,9 +19,11 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
 @OptIn(ExperimentalCoroutinesApi::class)
 class PageTranslationControllerTest {
     private class FakeGateway : AiGateway {
@@ -620,7 +622,13 @@ class PageTranslationControllerTest {
             active.decrementAndGet()
             ImageTextResult(false, emptyList())
         }
-        val bytes = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).let { bmp ->
+        val bytes = run {
+            val bmp = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            canvas.drawColor(android.graphics.Color.BLACK)
+            val paint = android.graphics.Paint().apply { color = android.graphics.Color.WHITE }
+            canvas.drawRect(0f, 0f, 32f, 32f, paint)
+            canvas.drawRect(32f, 32f, 64f, 64f, paint)
             java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
         }
         loader.result = PageImageBytes(bytes, "image/png")

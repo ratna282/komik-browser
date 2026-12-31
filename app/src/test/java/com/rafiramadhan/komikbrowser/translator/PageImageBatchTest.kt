@@ -1,7 +1,9 @@
 package com.rafiramadhan.komikbrowser.translator
 
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Paint
 import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
@@ -78,7 +80,32 @@ class PageImageBatchTest {
 
     private fun imageBytes(width: Int = 200, height: Int = 200, color: Int = Color.RED): ByteArray {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(color)
+        val canvas = Canvas(bitmap)
+        canvas.drawColor(color)
+        val paint = Paint()
+        val cell = 32
+        var y = 0
+        var row = 0
+        while (y < height) {
+            var x = 0
+            var col = 0
+            while (x < width) {
+                paint.color = if ((row + col) % 2 == 0) Color.BLACK else Color.WHITE
+                canvas.drawRect(x.toFloat(), y.toFloat(), (x + cell).toFloat(), (y + cell).toFloat(), paint)
+                x += cell
+                col++
+            }
+            y += cell
+            row++
+        }
+        val out = ByteArrayOutputStream()
+        bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
+        return out.toByteArray()
+    }
+
+    private fun blankBytes(width: Int = 200, height: Int = 200): ByteArray {
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(Color.WHITE)
         val out = ByteArrayOutputStream()
         bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
         return out.toByteArray()
@@ -422,6 +449,96 @@ class PageImageBatchTest {
         assertEquals(1, state.imageProgressDone)
         assertFalse(state.isLoading)
         assertFalse(state.imageBatchRunning)
+    }
+
+    @Test fun blankSliceIsSkippedLocallyWithoutCallingDetector() = runTest {
+        var calls = 0
+        val controller = newController(blankBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            calls++
+            ImageTextResult(true, blocksFor("blank"))
+        })
+        controller.onImages(listOf(image(0)))
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        assertEquals(0, calls)
+        val state = controller.state.value
+        assertEquals(ImageItemStatus.NO_TEXT, state.imageItems.single().status)
+        assertEquals(1, state.imageProgressDone)
+        assertEquals(0, state.imageProgressFailed)
+    }
+
+    @Test fun duplicateImageUrlsCoalesceIntoSingleDetectorCall() = runTest {
+        var calls = 0
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            calls++
+            delay(30)
+            ImageTextResult(true, blocksFor("dup"))
+        })
+        val same = image(7)
+        controller.onImages(listOf(same, same.copy(visible = true)))
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        assertEquals(1, calls)
+        val state = controller.state.value
+        assertTrue(state.imageItems.all { it.status == ImageItemStatus.DONE })
+        assertEquals(2, state.imageProgressDone)
+    }
+
+    @Test fun likelyNonComicImagesAreSkippedByDefault() = runTest {
+        var calls = 0
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            calls++
+            ImageTextResult(true, blocksFor("icon"))
+        })
+        val icon = PageImage("https://img.test/icon.png", 100, 100, visible = true, key = "k-icon", likelyNonComic = true)
+        val real = image(0)
+        controller.onImages(listOf(icon, real))
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        assertEquals(1, calls)
+        val state = controller.state.value
+        assertEquals(ImageItemStatus.PENDING, state.imageItems[0].status)
+        assertEquals(ImageItemStatus.DONE, state.imageItems[1].status)
+        assertEquals(1, state.imageProgressTotal)
+    }
+
+    @Test fun rateLimitThrottlesRemainingBatchToSingleAndContinues() = runTest {
+        val seen = mutableListOf<String>()
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, width, _ ->
+            seen += "call"
+            if (seen.size == 1) throw AiException("HTTP 429: too many requests")
+            ImageTextResult(true, blocksFor("ok$width"))
+        })
+        controller.onImages((0 until 4).map { image(it) })
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertTrue(state.isThrottledToSingle)
+        assertEquals(ImageItemStatus.ERROR, state.imageItems[0].status)
+        assertEquals("HTTP_429", state.imageItems[0].errorCode)
+        assertTrue(state.imageItems.drop(1).all { it.status == ImageItemStatus.DONE })
+        assertEquals(4, state.imageProgressDone)
+        assertEquals(1, state.imageProgressFailed)
+    }
+
+    @Test fun mergeImagesAppendsNewLazyImagesWithoutResettingDoneItems() = runTest {
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            ImageTextResult(true, blocksFor("m"))
+        })
+        controller.onImages(listOf(image(0)))
+        controller.translateAllImages()
+        advanceUntilIdle()
+        assertEquals(ImageItemStatus.DONE, controller.state.value.imageItems[0].status)
+
+        val added = controller.mergeImages(listOf(image(0), image(1)))
+        assertEquals(1, added)
+        assertEquals(2, controller.state.value.images.size)
+        assertEquals(ImageItemStatus.DONE, controller.state.value.imageItems[0].status)
+        assertEquals(ImageItemStatus.PENDING, controller.state.value.imageItems[1].status)
     }
 
     @Test fun openPanelCancelsRunningBatch() = runTest {

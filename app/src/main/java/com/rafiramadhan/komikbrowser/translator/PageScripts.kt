@@ -419,10 +419,34 @@ object PageScripts {
           try {
             var out = [];
             var seen = {};
+            var MAX_CANVAS_PIXELS = 4000000;
+            function allowed(src) {
+              if (!src) return false;
+              return src.indexOf('http://') === 0 || src.indexOf('https://') === 0 || src.indexOf('data:image/') === 0;
+            }
+            function mimeOf(src) {
+              if (src.indexOf('data:') === 0) {
+                var head = src.substring(5, src.indexOf(';') > 0 ? src.indexOf(';') : src.indexOf(','));
+                return (head || '').toLowerCase();
+              }
+              var lower = src.split('?')[0].split('#')[0].toLowerCase();
+              if (lower.slice(-4) === '.png') return 'image/png';
+              if (lower.slice(-5) === '.webp') return 'image/webp';
+              if (lower.slice(-4) === '.gif') return 'image/gif';
+              if (lower.slice(-4) === '.svg' || lower.slice(-5) === '.svgz') return 'image/svg+xml';
+              return 'image/jpeg';
+            }
+            function keyFor(src) {
+              var h = 5381;
+              for (var i = 0; i < src.length; i++) { h = ((h << 5) + h + src.charCodeAt(i)) | 0; }
+              return 'kbimg-' + (h >>> 0).toString(36);
+            }
             var imgs = Array.prototype.slice.call(document.images || []);
-            var extra = document.querySelectorAll('img[data-src], img[data-original], img[data-lazy-src]');
+            var lazySelector = 'img[data-src], img[data-original], img[data-lazy-src], img[data-echo], img[data-url], img[data-lazy], img[data-srcset], picture source[srcset]';
+            var extra = document.querySelectorAll(lazySelector);
             for (var e = 0; e < extra.length; e++) {
-              if (imgs.indexOf(extra[e]) < 0) imgs.push(extra[e]);
+              var el = extra[e];
+              if (el.tagName === 'IMG' && imgs.indexOf(el) < 0) imgs.push(el);
             }
             function largestFromSrcset(srcset) {
               if (!srcset) return '';
@@ -442,60 +466,198 @@ object PageScripts {
               }
               return best;
             }
+            function fromPicture(img) {
+              try {
+                var pic = img.parentElement;
+                if (!pic || pic.tagName !== 'PICTURE') return '';
+                var sources = pic.querySelectorAll('source[srcset]');
+                for (var s = 0; s < sources.length; s++) {
+                  var candidate = largestFromSrcset(sources[s].getAttribute('srcset'));
+                  if (candidate) return candidate;
+                }
+              } catch (err) {}
+              return '';
+            }
             function resolveSrc(img) {
-              var lazy = img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('data-lazy-src');
-              if (lazy && (lazy.indexOf('http://') === 0 || lazy.indexOf('https://') === 0)) return lazy;
+              var lazy = img.getAttribute('data-src') || img.getAttribute('data-original') || img.getAttribute('data-lazy-src')
+                || img.getAttribute('data-echo') || img.getAttribute('data-url') || img.getAttribute('data-lazy');
+              if (allowed(lazy)) return lazy;
               var current = img.currentSrc || img.src || '';
-              if (current.indexOf('http://') === 0 || current.indexOf('https://') === 0) return current;
+              if (allowed(current)) return current;
               var largest = largestFromSrcset(img.getAttribute('srcset') || img.getAttribute('data-srcset'));
-              if (largest && (largest.indexOf('http://') === 0 || largest.indexOf('https://') === 0)) return largest;
+              if (allowed(largest)) return largest;
+              var picture = fromPicture(img);
+              if (allowed(picture)) return picture;
               return current;
             }
             function snapshot(img) {
               try {
                 var w = img.naturalWidth || 0;
                 var h = img.naturalHeight || 0;
-                if (w <= 0 || h <= 0 || w * h > 4000000) return null;
+                if (w <= 0 || h <= 0) return null;
+                var scale = 1;
+                if (w * h > MAX_CANVAS_PIXELS) {
+                  scale = Math.sqrt(MAX_CANVAS_PIXELS / (w * h));
+                }
                 var canvas = document.createElement('canvas');
-                canvas.width = w;
-                canvas.height = h;
+                canvas.width = Math.max(1, Math.round(w * scale));
+                canvas.height = Math.max(1, Math.round(h * scale));
                 var ctx = canvas.getContext('2d');
                 if (!ctx) return null;
-                ctx.drawImage(img, 0, 0);
+                ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
                 return canvas.toDataURL('image/jpeg', 0.85);
               } catch (err) {
                 return null;
               }
             }
+            function isVisible(el) {
+              try {
+                if (!el || !el.getClientRects) return false;
+                var rects = el.getClientRects();
+                if (!rects || rects.length === 0) return false;
+                var r = el.getBoundingClientRect();
+                var vw = window.innerWidth || document.documentElement.clientWidth || 0;
+                var vh = window.innerHeight || document.documentElement.clientHeight || 0;
+                return r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
+              } catch (err) { return false; }
+            }
+            function push(entry, element) {
+              if (!entry || seen[entry.src]) return;
+              if (entry.width < 100 || entry.height < 100) return;
+              var mime = entry.mime || mimeOf(entry.src);
+              if (mime === 'image/svg+xml') return;
+              seen[entry.src] = true;
+              var key = entry.key;
+              if (element) {
+                if (!key) key = keyFor(entry.src);
+                element.setAttribute('data-kb-img-key', key);
+                element.setAttribute('data-kb-img', String(out.length));
+              }
+              out.push({
+                src: entry.src,
+                width: entry.width,
+                height: entry.height,
+                visible: entry.visible,
+                key: key || keyFor(entry.src),
+                mime: mime,
+                likelyNonComic: entry.likelyNonComic,
+                dataUrl: entry.dataUrl || null
+              });
+            }
             for (var i = 0; i < imgs.length; i++) {
               var img = imgs[i];
               var src = resolveSrc(img);
-              if (src.indexOf('http://') !== 0 && src.indexOf('https://') !== 0) continue;
+              if (!allowed(src)) continue;
               var w = img.naturalWidth || 0;
               var h = img.naturalHeight || 0;
-              if (w < 100 || h < 100) continue;
-              if (seen[src]) continue;
-              var visible = false;
-              if (img.getClientRects) {
-                var rects = img.getClientRects();
-                if (rects && rects.length > 0) {
-                  var r = img.getBoundingClientRect();
-                  var vw = window.innerWidth || document.documentElement.clientWidth || 0;
-                  var vh = window.innerHeight || document.documentElement.clientHeight || 0;
-                  visible = r.bottom > 0 && r.right > 0 && r.top < vh && r.left < vw;
-                }
+              if ((w <= 0 || h <= 0) && src.indexOf('data:image/') !== 0) continue;
+              if (w <= 0) w = img.width || 0;
+              if (h <= 0) h = img.height || 0;
+              var mime = mimeOf(src);
+              var always = w / Math.max(1, h);
+              var likelyNonComic = Math.max(w, h) <= 128 || always >= 6 || always <= 1 / 6;
+              var dataUrl = null;
+              if (src.indexOf('data:image/') === 0) {
+                dataUrl = src;
+              } else {
+                var current = img.currentSrc || img.src || '';
+                if (current.indexOf('blob:') === 0) dataUrl = snapshot(img);
               }
-              seen[src] = true;
-              img.setAttribute('data-kb-img', String(out.length));
-              var current = img.currentSrc || img.src || '';
-              var dataUrl = (current.indexOf('blob:') === 0 || current.indexOf('data:') === 0) ? snapshot(img) : null;
-              out.push({ src: src, width: w, height: h, visible: visible, dataUrl: dataUrl });
-              if (out.length >= 150) break;
+              push({
+                src: src, width: w, height: h, visible: isVisible(img),
+                key: img.getAttribute('data-kb-img-key') || '', mime: mime,
+                likelyNonComic: likelyNonComic, dataUrl: dataUrl
+              }, img);
+            }
+            var bgEls = document.querySelectorAll('[style*="background"]');
+            for (var b = 0; b < bgEls.length; b++) {
+              var bel = bgEls[b];
+              if (bel.id === 'kb-tr-overlay-root' || bel.closest && bel.closest('[data-kb-tr]')) continue;
+              var bg = window.getComputedStyle ? window.getComputedStyle(bel).backgroundImage : (bel.style.backgroundImage || '');
+              if (!bg || bg.indexOf('url(') < 0) continue;
+              var re = /url\((['"]?)(.*?)\1\)/g;
+              var match;
+              while ((match = re.exec(bg)) !== null) {
+                var bgSrc = match[2];
+                if (!allowed(bgSrc)) continue;
+                var rect = bel.getBoundingClientRect ? bel.getBoundingClientRect() : { width: 0, height: 0 };
+                var bw = Math.round(rect.width || bel.offsetWidth || 0);
+                var bh = Math.round(rect.height || bel.offsetHeight || 0);
+                var ratio = bw / Math.max(1, bh);
+                push({
+                  src: bgSrc, width: bw, height: bh, visible: isVisible(bel),
+                  key: keyFor(bgSrc), mime: mimeOf(bgSrc),
+                  likelyNonComic: Math.max(bw, bh) <= 128 || ratio >= 6 || ratio <= 1 / 6,
+                  dataUrl: null
+                }, bel);
+              }
             }
             return JSON.stringify(out);
           } catch (e) {
             return JSON.stringify([]);
           }
+        })()
+    """.trimIndent()
+
+    /** Pengamat DOM dinamis: gambar lazy baru / selesai dimuat, di-throttle 1.000-1.500 ms. */
+    fun dynamicImageObserverScript(): String = """
+        (function() {
+          try {
+            var THROTTLE_MS = 1200;
+            if (window.__kbImgObserverCleanup) {
+              try { window.__kbImgObserverCleanup(); } catch (e) {}
+              window.__kbImgObserverCleanup = null;
+            }
+            var timer = null;
+            var onDirty = false;
+            function dirty() {
+              onDirty = true;
+              if (timer !== null) return;
+              timer = setTimeout(function() {
+                timer = null;
+                if (!onDirty) return;
+                onDirty = false;
+                if (typeof window.__kbImageCollect === 'function') {
+                  try { window.__kbImageCollect(); } catch (e) {}
+                }
+              }, THROTTLE_MS);
+            }
+            var mo = null;
+            if (window.MutationObserver && document.body) {
+              mo = new MutationObserver(function(records) {
+                for (var i = 0; i < records.length; i++) {
+                  var t = records[i].target;
+                  if (t && t.id === 'kb-tr-overlay-root') continue;
+                  if (t && t.closest && (t.closest('#kb-tr-overlay-root') || t.closest('[data-kb-tr]'))) continue;
+                  dirty();
+                  return;
+                }
+              });
+              mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'srcset', 'style', 'data-src', 'data-echo', 'data-url'] });
+            }
+            document.addEventListener('load', dirty, true);
+            window.addEventListener('scroll', dirty, true);
+            window.__kbImgObserverCleanup = function() {
+              if (mo) mo.disconnect();
+              document.removeEventListener('load', dirty, true);
+              window.removeEventListener('scroll', dirty, true);
+              if (timer !== null) clearTimeout(timer);
+              timer = null;
+            };
+            return true;
+          } catch (e) { return false; }
+        })()
+    """.trimIndent()
+
+    fun removeDynamicImageObserverScript(): String = """
+        (function() {
+          try {
+            if (window.__kbImgObserverCleanup) {
+              try { window.__kbImgObserverCleanup(); } catch (e) {}
+              window.__kbImgObserverCleanup = null;
+            }
+            return true;
+          } catch (e) { return false; }
         })()
     """.trimIndent()
 
@@ -513,7 +675,7 @@ object PageScripts {
                         .put("text", block.translated),
                 )
             }
-            items.put(JSONObject().put("src", overlay.src).put("index", overlay.index).put("blocks", blocks))
+            items.put(JSONObject().put("src", overlay.src).put("index", overlay.index).put("key", overlay.key).put("blocks", blocks))
         }
         return """
             (function() {
@@ -542,15 +704,18 @@ object PageScripts {
                 if (document.body) document.body.appendChild(root);
                 function render() {
                   root.innerHTML = '';
-                  var imgs = document.images || [];
+                  var imgs = document.querySelectorAll('img[data-kb-img-key], img[data-kb-img], [data-kb-img-key]');
                   for (var k = 0; k < items.length; k++) {
                     var item = items[k];
                     for (var i = 0; i < imgs.length; i++) {
                       var img = imgs[i];
                       var src = img.currentSrc || img.src || '';
                       var marked = img.getAttribute('data-kb-img');
-                      var indexMatch = item.index >= 0 && marked === String(item.index);
-                      if (!indexMatch && src !== item.src) continue;
+                      var keyed = img.getAttribute('data-kb-img-key');
+                      var indexMatch = item.key && keyed && keyed === item.key;
+                      if (!indexMatch && item.index >= 0 && marked === String(item.index)) indexMatch = true;
+                      if (!indexMatch && src && src === item.src) indexMatch = true;
+                      if (!indexMatch) continue;
                       var rect = img.getBoundingClientRect();
                       if (rect.width <= 0 || rect.height <= 0) continue;
                       var viewportTop = rect.top + (window.scrollY ? 0 : 0);
@@ -651,13 +816,28 @@ object PageScripts {
             val result = mutableListOf<PageImage>()
             for (i in 0 until array.length()) {
                 val obj = array.optJSONObject(i) ?: continue
-                val src = obj.optString("src").trim()
+                val rawSrc = obj.optString("src").trim()
+                val dataUrl = obj.optString("dataUrl", "").trim()
+                val src = when {
+                    rawSrc.startsWith("http://") || rawSrc.startsWith("https://") -> rawSrc
+                    rawSrc.startsWith("data:image/") -> rawSrc
+                    rawSrc.startsWith("blob:") && dataUrl.startsWith("data:image/") -> dataUrl
+                    else -> continue
+                }
                 val width = obj.optInt("width", 0)
                 val height = obj.optInt("height", 0)
-                if (!src.startsWith("http://") && !src.startsWith("https://")) continue
                 if (width < 100 || height < 100) continue
                 val visible = if (obj.has("visible")) obj.optBoolean("visible", true) else true
-                result += PageImage(src, width, height, visible)
+                val key = obj.optString("key", "").trim()
+                val mime = obj.optString("mime", "").trim().lowercase().ifEmpty { null }
+                    ?: dataUrlMime(src)
+                    ?: mimeFromExtension(src)
+                if (mime == "image/svg+xml") continue
+                val likely = obj.optBoolean(
+                    "likelyNonComic",
+                    likelyNonComic(width, height),
+                )
+                result += PageImage(src, width, height, visible, key, likely, mime)
             }
             result
         } catch (e: Exception) {
@@ -687,6 +867,33 @@ object PageScripts {
         } catch (e: Exception) {
             DomMarkerState()
         }
+    }
+
+    private fun dataUrlMime(src: String): String? {
+        if (!src.startsWith("data:image/")) return null
+        val slash = src.indexOf('/')
+        val semi = src.indexOf(';').takeIf { it > 0 } ?: src.indexOf(',')
+        if (slash < 0 || semi <= slash) return null
+        return src.substring(5, semi).lowercase()
+    }
+
+    private fun mimeFromExtension(src: String): String? {
+        val path = src.substringBefore('?').substringBefore('#').lowercase()
+        return when {
+            path.endsWith(".png") -> "image/png"
+            path.endsWith(".webp") -> "image/webp"
+            path.endsWith(".gif") -> "image/gif"
+            path.endsWith(".svg") || path.endsWith(".svgz") -> "image/svg+xml"
+            path.endsWith(".bmp") -> "image/bmp"
+            path.endsWith(".jpg") || path.endsWith(".jpeg") -> "image/jpeg"
+            else -> null
+        }
+    }
+
+    fun likelyNonComic(width: Int, height: Int): Boolean {
+        if (width <= 0 || height <= 0) return true
+        val ratio = width.toFloat() / height.toFloat()
+        return maxOf(width, height) <= 128 || ratio >= 6f || ratio <= 1f / 6f
     }
 
     private fun decode(raw: String?): String? {

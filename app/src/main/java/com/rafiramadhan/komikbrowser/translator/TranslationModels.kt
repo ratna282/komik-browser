@@ -43,9 +43,18 @@ data class PageImageOverlay(
     val src: String,
     val blocks: List<TranslationBlock>,
     val index: Int = -1,
+    val key: String = "",
 )
 
-data class PageImage(val src: String, val width: Int, val height: Int, val visible: Boolean = true)
+data class PageImage(
+    val src: String,
+    val width: Int,
+    val height: Int,
+    val visible: Boolean = true,
+    val key: String = "",
+    val likelyNonComic: Boolean = false,
+    val mimeType: String? = null,
+)
 
 class PageImageBytes(val bytes: ByteArray, val mimeType: String)
 
@@ -80,6 +89,10 @@ data class PageTranslationState(
     val imageConcurrency: Int = 2,
     val includeUiAttributes: Boolean = false,
     val translateTitle: Boolean = true,
+    val isThrottledToSingle: Boolean = false,
+    val skipLikelyNonComic: Boolean = true,
+    val sessionRequests: Int = 0,
+    val sessionCacheHits: Int = 0,
 )
 
 data class TranslatorUiState(
@@ -105,4 +118,5 @@ data class PageImageItem(
     val status: ImageItemStatus = ImageItemStatus.PENDING,
     val blocks: List<TranslationBlock> = emptyList(),
     val error: String? = null,
+    val errorCode: String? = null,
 )

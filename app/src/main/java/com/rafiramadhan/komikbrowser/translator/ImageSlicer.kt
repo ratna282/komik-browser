@@ -1,6 +1,10 @@
 package com.rafiramadhan.komikbrowser.translator
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.BitmapRegionDecoder
+import android.graphics.Color
+import android.graphics.Rect
 
 data class ImageSlice(val top: Int, val bottom: Int, val width: Int) {
     val height: Int get() = bottom - top
@@ -11,6 +15,70 @@ object ImageSlicer {
     const val TALL_HEIGHT = 2000
     const val MIN_SLICE_HEIGHT = 800
     const val MAX_SLICE_HEIGHT = 1600
+    const val MAX_WIDTH = 1280
+    const val BLANK_VARIANCE = 25.0
+
+    /** Decode satu slice langsung dari bytes (BitmapRegionDecoder) dengan inSampleSize agar lebar <= maxWidth. */
+    fun decodeRegion(bytes: ByteArray, slice: ImageSlice, maxWidth: Int = MAX_WIDTH): Bitmap? {
+        val width = slice.width.coerceAtLeast(1)
+        val height = slice.height.coerceAtLeast(1)
+        var sample = 1
+        while (width / sample > maxWidth && sample < 16) sample *= 2
+        return try {
+            val decoder = BitmapRegionDecoder.newInstance(bytes, 0, bytes.size, false)
+            val raw = try {
+                val options = BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                decoder.decodeRegion(Rect(0, slice.top, width, slice.bottom), options)
+            } finally {
+                decoder.recycle()
+            }
+            if (raw != null && raw.width > maxWidth) {
+                val ratio = maxWidth.toFloat() / raw.width.toFloat()
+                val scaled = Bitmap.createScaledBitmap(
+                    raw,
+                    maxWidth,
+                    (raw.height * ratio).toInt().coerceAtLeast(1),
+                    true,
+                )
+                if (scaled !== raw) raw.recycle()
+                scaled
+            } else {
+                raw
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    /** Deteksi slice polos/blank secara lokal (sampling grid) agar tidak memanggil Vision. */
+    fun isBlank(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return true
+        val cols = 16
+        val rows = 16
+        var sum = 0.0
+        var sumSq = 0.0
+        var n = 0
+        for (row in 0 until rows) {
+            val y = ((row + 0.5) * h / rows).toInt().coerceIn(0, h - 1)
+            for (col in 0 until cols) {
+                val x = ((col + 0.5) * w / cols).toInt().coerceIn(0, w - 1)
+                val pixel = bitmap.getPixel(x, y)
+                val lum = 0.299 * Color.red(pixel) + 0.587 * Color.green(pixel) + 0.114 * Color.blue(pixel)
+                sum += lum
+                sumSq += lum * lum
+                n++
+            }
+        }
+        if (n == 0) return true
+        val mean = sum / n
+        val variance = (sumSq / n) - mean * mean
+        return variance < BLANK_VARIANCE
+    }
 
     fun isTall(width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0) return false

@@ -28,6 +28,7 @@ data class BrowserSettings(
     val imageConcurrency: Int = 2,
     val includeUiAttributes: Boolean = false,
     val translateTitle: Boolean = true,
+    val skipLikelyNonComic: Boolean = true,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -66,6 +67,7 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("imageConcurrency", settings.imageConcurrency)
         .put("includeUiAttributes", settings.includeUiAttributes)
         .put("translateTitle", settings.translateTitle)
+        .put("skipLikelyNonComic", settings.skipLikelyNonComic)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -101,6 +103,7 @@ class AppSettingsStore(private val store: KeyValueStore) {
             imageConcurrency = json.optInt("imageConcurrency", defaults.imageConcurrency).coerceIn(1, 2),
             includeUiAttributes = json.optBoolean("includeUiAttributes", defaults.includeUiAttributes),
             translateTitle = json.optBoolean("translateTitle", defaults.translateTitle),
+            skipLikelyNonComic = json.optBoolean("skipLikelyNonComic", defaults.skipLikelyNonComic),
         )
     }
 

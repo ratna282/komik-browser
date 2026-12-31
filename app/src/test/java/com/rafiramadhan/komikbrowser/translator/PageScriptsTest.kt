@@ -66,8 +66,9 @@ class PageScriptsTest {
 
         assertEquals(
             listOf(
-                PageImage("https://s.test/a.jpg", 800, 1200),
-                PageImage("http://s.test/b.webp", 100, 100),
+                PageImage("https://s.test/a.jpg", 800, 1200, mimeType = "image/jpeg"),
+                PageImage("data:image/png;base64,AAAA", 500, 500, mimeType = "image/png"),
+                PageImage("http://s.test/b.webp", 100, 100, likelyNonComic = true, mimeType = "image/webp"),
             ),
             images,
         )
@@ -129,12 +130,46 @@ class PageScriptsTest {
             "data-srcset",
             "toDataURL",
             "data-kb-img",
+            "data-kb-img-key",
             "visible",
-            ">= 150",
             "getBoundingClientRect",
+            "data-echo",
+            "data-url",
+            "data-lazy",
+            "source[srcset]",
+            "backgroundImage",
+            "url(",
+            "MAX_CANVAS_PIXELS",
+            "4000000",
+            "likelyNonComic",
+            "image/svg+xml",
         ).forEach { token ->
             assertTrue("missing $token", script.contains(token))
         }
+        // Batas keras lama 150 gambar sudah dihapus.
+        assertFalse(script.contains(">= 150"))
+        assertFalse(script.contains("dataUrl = (current.indexOf('blob:') === 0"))
+    }
+
+    @Test fun parseImagesAcceptsDataUriKeyAndFlagsNonComic() {
+        val raw = "[{\"src\":\"data:image/png;base64,AAAA\",\"width\":500,\"height\":500,\"key\":\"kbimg-1\",\"likelyNonComic\":false}," +
+            "{\"src\":\"https://a.test/icon.png\",\"width\":120,\"height\":120,\"key\":\"kbimg-2\",\"likelyNonComic\":true}," +
+            "{\"src\":\"https://a.test/logo.svg\",\"width\":500,\"height\":500}]"
+        val images = PageScripts.parseImages(raw)
+        assertEquals(2, images.size)
+        assertEquals("kbimg-1", images[0].key)
+        assertEquals("image/png", images[0].mimeType)
+        assertTrue(images[1].likelyNonComic)
+    }
+
+    @Test fun dynamicObserverScriptThrottlesAndIgnoresOverlayAndMarks() {
+        val script = PageScripts.dynamicImageObserverScript()
+        assertTrue(script.contains("MutationObserver"))
+        assertTrue(script.contains("THROTTLE_MS = 1200"))
+        assertTrue(script.contains("kb-tr-overlay-root"))
+        assertTrue(script.contains("data-kb-tr"))
+        assertTrue(script.contains("__kbImgObserverCleanup"))
+        assertTrue(PageScripts.removeDynamicImageObserverScript().contains("__kbImgObserverCleanup"))
     }
 
     @Test fun parseImagesReadsVisibleAndDefaultsTrue() {
