@@ -41,6 +41,36 @@ class LocalTextTest {
         assertEquals(TxtFileReader.UNSUPPORTED, unsupported?.message)
     }
 
+    @Test fun decodesUtf16BomWindows1252AndShiftJis() {
+        val text = "Halo dunia"
+        val utf16le = byteArrayOf(0xFF.toByte(), 0xFE.toByte()) + text.toByteArray(Charsets.UTF_16LE)
+        assertEquals(text, TxtFileReader.decode(utf16le))
+        val utf16be = byteArrayOf(0xFE.toByte(), 0xFF.toByte()) + text.toByteArray(Charsets.UTF_16BE)
+        assertEquals(text, TxtFileReader.decode(utf16be))
+
+        val cp1252 = "café — “halo”".toByteArray(java.nio.charset.Charset.forName("windows-1252"))
+        assertEquals("café — “halo”", TxtFileReader.decode(cp1252))
+
+        val sjisText = "こんにちは世界"
+        val sjis = sjisText.toByteArray(java.nio.charset.Charset.forName("Shift_JIS"))
+        assertEquals(sjisText, TxtFileReader.decode(sjis))
+    }
+
+    @Test fun fileLargerThanTwoMegabytesIsReadSafely() {
+        val file = File.createTempFile("komik-besar-ok", ".txt")
+        try {
+            val chunk = "a".repeat(1024)
+            file.outputStream().use { out ->
+                repeat(3 * 1024) { out.write(chunk.toByteArray()) }
+            }
+            assertTrue(file.length() > 2 * 1024 * 1024)
+            val result = TxtFileReader.read(context, file.toURI().toString())
+            assertEquals(3 * 1024 * 1024, result.text.length)
+        } finally {
+            file.delete()
+        }
+    }
+
     @Test fun readerHtmlEscapesContentAndWrapsPre() {
         val html = LocalTextHtml.readerHtml("<b>Halo</b> & \"dunia\"")
         assertTrue(html.contains("<pre id=\"kb-plain-text\">"))

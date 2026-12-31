@@ -230,7 +230,7 @@ class PageTranslationController(
         val cached = linkedMapOf<Int, String>()
         val missing = mutableListOf<Int>()
         blocks.forEachIndexed { index, block ->
-            val hit = cache?.let { it.getText(it.textKey(block, ai.targetLanguage, ai.styleInstruction)) }
+            val hit = cache?.let { it.getText(textKeyFor(it, block, ai)) }
             if (!hit.isNullOrBlank()) {
                 cached[index] = hit
                 sessionCacheHits.incrementAndGet()
@@ -268,47 +268,62 @@ class PageTranslationController(
         textJob = scope.launch {
             val accumulated = linkedMapOf<Int, String>()
             accumulated.putAll(cached)
+            var warnings = 0
+            var lastChunkError: String? = null
             try {
                 chunks.forEachIndexed { chunkIndex, chunk ->
                     sessionRequests.incrementAndGet()
-                    val result = gateway.translatePageText(ai, chunk.blocks)
+                    val result = try {
+                        translateChunkAdaptive(ai, chunk, allowSplit = true)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // Satu chunk gagal: catat peringatan, lanjut ke chunk berikutnya.
+                        warnings++
+                        lastChunkError = e.message ?: GENERIC_ERROR
+                        _state.update {
+                            if (version == textVersion) it.copy(textWarnings = warnings) else it
+                        }
+                        null
+                    }
                     syncSessionCounters()
                     if (version != textVersion) return@launch
-                    result.forEachIndexed { localIndex, translated ->
-                        val text = translated?.trim()
-                        val originalIndex = chunk.indices.getOrNull(localIndex)
-                        if (originalIndex == null || originalIndex !in blocks.indices || text.isNullOrEmpty()) {
-                            return@forEachIndexed
+                    if (result != null) {
+                        result.forEachIndexed { localIndex, translated ->
+                            val text = translated?.trim()
+                            val originalIndex = chunk.indices.getOrNull(localIndex)
+                            if (originalIndex == null || originalIndex !in blocks.indices || text.isNullOrEmpty()) {
+                                return@forEachIndexed
+                            }
+                            accumulated[originalIndex] = text
+                            cache?.putText(textKeyFor(cache, blocks[originalIndex], ai), text)
                         }
-                        accumulated[originalIndex] = text
-                        cache?.putText(
-                            cache.textKey(blocks[originalIndex], ai.targetLanguage, ai.styleInstruction),
-                            text,
-                        )
-                    }
-                    val pairs = pairsOf(blocks, accumulated)
-                    _state.update {
-                        it.copy(
-                            translations = pairs,
-                            applied = false,
-                            progressChunk = chunkIndex + 1,
-                        )
+                        val pairs = pairsOf(blocks, accumulated)
+                        _state.update {
+                            it.copy(
+                                translations = pairs,
+                                applied = false,
+                                progressChunk = chunkIndex + 1,
+                            )
+                        }
                     }
                 }
                 if (version != textVersion) return@launch
                 if (accumulated.isEmpty()) {
                     _state.update {
-                        it.copy(error = "Tidak ada teks yang diterjemahkan.", translations = null)
+                        it.copy(
+                            error = lastChunkError ?: "Tidak ada teks yang diterjemahkan.",
+                            translations = null,
+                            textWarnings = warnings,
+                        )
                     }
+                } else if (warnings > 0) {
+                    _state.update { it.copy(error = lastChunkError, textWarnings = warnings) }
                 } else if (_state.value.error != null) {
                     _state.update { it.copy(error = null) }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: AiException) {
-                if (version == textVersion) {
-                    _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
-                }
             } catch (e: Exception) {
                 if (version == textVersion) {
                     _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
@@ -318,6 +333,54 @@ class PageTranslationController(
                     textJob = null
                     _state.update { it.copy(isLoading = false) }
                 }
+            }
+        }
+    }
+
+    private fun textKeyFor(cache: TranslationCache, block: String, ai: com.rafiramadhan.komikbrowser.settings.AiSettings): String =
+        cache.textKey(block, ai.targetLanguage, ai.styleInstruction, ai.model, TranslationCache.PROMPT_VERSION)
+
+    private fun imageKeyFor(cache: TranslationCache, bytes: ByteArray, ai: com.rafiramadhan.komikbrowser.settings.AiSettings): String =
+        cache.imageKey(bytes, ai.targetLanguage, ai.styleInstruction, ai.model, TranslationCache.PROMPT_VERSION)
+
+    private suspend fun callTextGateway(
+        ai: com.rafiramadhan.komikbrowser.settings.AiSettings,
+        blocks: List<String>,
+        context: List<String>,
+    ): List<String?> {
+        val gw = gateway
+        return if (gw is ContextAwareTextGateway) {
+            gw.translatePageTextWithContext(ai, blocks, context)
+        } else {
+            gw.translatePageText(ai, blocks)
+        }
+    }
+
+    /** Adaptive chunk split: bila JSON chunk terpotong/invalid, bagi 2 dan coba ulang 1x. */
+    private suspend fun translateChunkAdaptive(
+        ai: com.rafiramadhan.komikbrowser.settings.AiSettings,
+        chunk: TextChunk,
+        allowSplit: Boolean,
+    ): List<String?> {
+        return try {
+            callTextGateway(ai, chunk.blocks, chunk.context)
+        } catch (e: AiException) {
+            val invalidJson = e.message == INVALID_RESPONSE_MESSAGE || e.message?.contains("JSON") == true
+            if (allowSplit && chunk.blocks.size > 1 && invalidJson) {
+                val mid = chunk.blocks.size / 2
+                val first = translateChunkAdaptive(
+                    ai,
+                    TextChunk(chunk.indices.take(mid), chunk.blocks.take(mid), chunk.context),
+                    allowSplit = false,
+                )
+                val second = translateChunkAdaptive(
+                    ai,
+                    TextChunk(chunk.indices.drop(mid), chunk.blocks.drop(mid), chunk.context),
+                    allowSplit = false,
+                )
+                first + second
+            } else {
+                throw e
             }
         }
     }
@@ -496,6 +559,7 @@ class PageTranslationController(
         imageJob = scope.launch {
             var done = 0
             var failed = 0
+            var visionUnsupported = false
             try {
                 supervisorScope {
                     targets.forEach { index ->
@@ -505,8 +569,10 @@ class PageTranslationController(
                                     if (version != imageVersion) return@launch
                                     while (backgroundPaused && version == imageVersion) delay(100)
                                     if (version != imageVersion) return@launch
+                                    if (visionUnsupported) return@launch
                                     val image = current.images.getOrNull(index) ?: return@launch
                                     suspend fun handle(): PageImageItem? {
+                                        if (visionUnsupported) return null
                                         // In-flight coalescing: URL identik berbagi satu hasil pemrosesan.
                                         val existing = synchronized(lock) { inFlight[image.src] }
                                         if (existing != null) {
@@ -524,14 +590,7 @@ class PageTranslationController(
                                                 errorCode = null,
                                             )
                                         }
-                                        val processed = withTimeoutOrNull(imageTimeoutMs) {
-                                            processImage(version, index, image, referer, userAgent, cookie)
-                                        } ?: PageImageItem(
-                                            index = index,
-                                            image = image,
-                                            status = ImageItemStatus.ERROR,
-                                            error = IMAGE_TIMEOUT_MESSAGE,
-                                        )
+                                        val processed = processImage(version, index, image, referer, userAgent, cookie)
                                         if (version != imageVersion) {
                                             gate.cancel()
                                             return null
@@ -547,7 +606,12 @@ class PageTranslationController(
                                     } ?: return@launch
                                     if (version != imageVersion) return@launch
                                     val failedNow = outcome.status == ImageItemStatus.ERROR
-                                    if (outcome.errorCode == RATE_LIMIT_CODE || outcome.error?.startsWith("HTTP 429") == true) {
+                                    val nonVision = outcome.errorCode == "HTTP_400" || outcome.errorCode == "HTTP_422" ||
+                                        outcome.error?.startsWith("HTTP 400") == true || outcome.error?.startsWith("HTTP 422") == true
+                                    if (nonVision) {
+                                        visionUnsupported = true
+                                        _state.update { if (version == imageVersion) it.copy(error = NON_VISION_MESSAGE) else it }
+                                    } else if (outcome.errorCode == RATE_LIMIT_CODE || outcome.error?.startsWith("HTTP 429") == true) {
                                         rateLimitedToSingle = true
                                         _state.update { if (version == imageVersion) it.copy(isThrottledToSingle = true) else it }
                                     }
@@ -555,7 +619,7 @@ class PageTranslationController(
                                         it.copy(
                                             status = outcome.status,
                                             blocks = outcome.blocks,
-                                            error = outcome.error,
+                                            error = if (nonVision) NON_VISION_MESSAGE else outcome.error,
                                             errorCode = outcome.errorCode,
                                         )
                                     }
@@ -581,6 +645,28 @@ class PageTranslationController(
                                 }
                             }
                         }
+                    }
+                }
+                if (visionUnsupported && version == imageVersion) {
+                    // Model non-vision: hentikan batch dengan satu pesan dan tandai sisa gambar gagal.
+                    _state.update { st ->
+                        val updated = st.imageItems.map { item ->
+                            if (item.index in targetSet && item.status != ImageItemStatus.ERROR) {
+                                item.copy(
+                                    status = ImageItemStatus.ERROR,
+                                    error = NON_VISION_MESSAGE,
+                                    errorCode = "HTTP_400",
+                                )
+                            } else {
+                                item
+                            }
+                        }
+                        st.copy(
+                            imageItems = updated,
+                            error = NON_VISION_MESSAGE,
+                            imageProgressDone = st.imageProgressTotal,
+                            imageProgressFailed = updated.count { it.index in targetSet && it.status == ImageItemStatus.ERROR },
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -612,7 +698,7 @@ class PageTranslationController(
         return try {
             val ai = settingsStore.load().ai
             val loaded = imageLoader.load(image.src, referer, userAgent, cookie)
-            val fullKey = cache?.imageKey(loaded.bytes)
+            val fullKey = cache?.let { imageKeyFor(it, loaded.bytes, ai) }
             val cachedFull = if (cache != null && fullKey != null) cache.getImage(fullKey) else null
             if (cachedFull != null) {
                 sessionCacheHits.incrementAndGet()
@@ -670,14 +756,17 @@ class PageTranslationController(
                             return@forEach
                         }
                         val sliceBytes = compressJpeg(cropped)
-                        val sliceKey = cache?.imageKey(sliceBytes)
+                        val sliceKey = cache?.let { imageKeyFor(it, sliceBytes, ai) }
                         val cachedSlice = if (cache != null && sliceKey != null) cache.getImage(sliceKey) else null
                         val blocks = if (cachedSlice != null) {
                             sessionCacheHits.incrementAndGet()
                             cachedSlice
                         } else {
                             sessionRequests.incrementAndGet()
-                            val result = detector.detect(ai, sliceBytes, "image/jpeg", cropped.width, cropped.height)
+                            // Timeout independen per slice (bukan satu batas untuk seluruh gambar).
+                            val result = withTimeoutOrNull(imageTimeoutMs) {
+                                detector.detect(ai, sliceBytes, "image/jpeg", cropped.width, cropped.height)
+                            } ?: throw AiException(IMAGE_TIMEOUT_MESSAGE, "TIMEOUT")
                             val detected = if (result.hasText) result.blocks else emptyList()
                             if (cache != null && sliceKey != null) cache.putImage(sliceKey, detected)
                             detected
@@ -807,9 +896,12 @@ class PageTranslationController(
         const val GENERIC_ERROR = "Terjadi kesalahan."
         const val MIN_ZOOM = 80
         const val MAX_ZOOM = 200
-        const val IMAGE_TIMEOUT_MS = 8000L
+        const val IMAGE_TIMEOUT_MS = 18000L
         const val IMAGE_TIMEOUT_MESSAGE = "Gambar dilewati: waktu habis."
         const val IMAGE_DECODE_ERROR = "Gambar tidak dapat dibaca."
         const val RATE_LIMIT_CODE = "HTTP_429"
+        const val INVALID_RESPONSE_MESSAGE = "Respons model bukan JSON yang valid."
+        const val NON_VISION_MESSAGE = "Model tidak mendukung gambar (vision). Pilih model vision atau beralih ke mode Teks."
+        const val CHUNK_WARNING_MESSAGE = "Sebagian teks gagal diterjemahkan."
     }
 }

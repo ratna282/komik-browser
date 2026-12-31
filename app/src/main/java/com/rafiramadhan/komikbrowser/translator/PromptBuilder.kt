@@ -19,10 +19,15 @@ object PromptBuilder {
         return if (style.isEmpty()) base else "$base Gaya tambahan dari pengguna: $style."
     }
 
-    fun pageTextUserPrompt(blocks: List<String>): String = buildString {
+    fun pageTextUserPrompt(blocks: List<String>, context: List<String> = emptyList()): String = buildString {
         append("Terjemahkan teks halaman web berikut. Setiap teks punya id.\n")
         append("Balas HANYA dengan JSON valid berbentuk: {\"translations\":[{\"id\":0,\"text\":\"...\"}]}\n")
-        append("Sertakan semua id. Jangan menambah penjelasan.\n\n")
+        append("Sertakan semua id. Jangan menambah penjelasan.\n")
+        if (context.isNotEmpty()) {
+            append("\nKonteks sebelum ini (hanya untuk kesinambungan, JANGAN diterjemahkan ulang):\n")
+            context.takeLast(2).forEach { line -> append("- ").append(line).append("\n") }
+        }
+        append("\n")
         blocks.forEachIndexed { index, block ->
             append("[").append(index).append("] ").append(block).append("\n")
         }

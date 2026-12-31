@@ -378,8 +378,8 @@ class PageTranslationControllerTest {
         settingsStore.save(BrowserSettings(ai = AiSettings(targetLanguage = "id", styleInstruction = "santai")))
         val cache = TranslationCache()
         val blocks = listOf("Halo", "Dunia")
-        cache.putText(cache.textKey("Halo", "id", "santai"), "Hello")
-        cache.putText(cache.textKey("Dunia", "id", "santai"), "World")
+        cache.putText(cache.textKey("Halo", "id", "santai", "plan", TranslationCache.PROMPT_VERSION), "Hello")
+        cache.putText(cache.textKey("Dunia", "id", "santai", "plan", TranslationCache.PROMPT_VERSION), "World")
         val controller = newController(cache)
         controller.onTextBlocks(blocks)
 
@@ -395,7 +395,7 @@ class PageTranslationControllerTest {
     @Test fun cacheOnlyRequestsMissingBlocksAndStoresNewResults() = runTest {
         settingsStore.save(BrowserSettings(ai = AiSettings(targetLanguage = "id", styleInstruction = "")))
         val cache = TranslationCache()
-        cache.putText(cache.textKey("Halo", "id", ""), "Hello")
+        cache.putText(cache.textKey("Halo", "id", "", "plan", TranslationCache.PROMPT_VERSION), "Hello")
         gateway.pageResult = listOf("World")
         val controller = newController(cache)
         controller.onTextBlocks(listOf("Halo", "Dunia"))
@@ -408,7 +408,7 @@ class PageTranslationControllerTest {
         assertEquals(listOf(0, 1), state.translations!!.map { it.index })
         assertEquals("Hello", state.translations!![0].translated)
         assertEquals("World", state.translations!![1].translated)
-        assertEquals("World", cache.getText(cache.textKey("Dunia", "id", "")))
+        assertEquals("World", cache.getText(cache.textKey("Dunia", "id", "", "plan", TranslationCache.PROMPT_VERSION)))
 
         val secondGateway = FakeGateway()
         val second = PageTranslationController(this, settingsStore, secondGateway, loader, cache)
@@ -646,5 +646,53 @@ class PageTranslationControllerTest {
         assertEquals(2, maxActive.get())
         assertEquals(ImageItemStatus.NO_TEXT, a.state.value.imageItems.first().status)
         assertEquals(ImageItemStatus.NO_TEXT, b.state.value.imageItems.first().status)
+    }
+
+    @Test fun adaptiveChunkSplitRetriesOnceWhenJsonIsInvalid() = runTest {
+        val calls = mutableListOf<List<String>>()
+        val gateway = object : AiGateway by gateway {
+            override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
+                calls += blocks
+                if (blocks.size > 2) throw AiException(PageTranslationController.INVALID_RESPONSE_MESSAGE)
+                return blocks.map { "T-$it" }
+            }
+        }
+        val controller = PageTranslationController(this, settingsStore, gateway, loader)
+        controller.onTextBlocks(listOf("A", "B", "C", "D"))
+        controller.translateText()
+        advanceUntilIdle()
+
+        assertEquals(listOf(4, 2, 2), calls.map { it.size })
+        val state = controller.state.value
+        assertEquals(listOf("T-A", "T-B", "T-C", "T-D"), state.translations!!.map { it.translated })
+        assertNull(state.error)
+        assertEquals(0, state.textWarnings)
+    }
+
+    @Test fun failedMiddleChunkRecordsWarningAndContinuesRemainingChunks() = runTest {
+        var call = 0
+        val gateway = object : AiGateway by gateway {
+            override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
+                call++
+                if (call == 2) throw AiException("HTTP 500: chunk rusak")
+                return blocks.map { "OK-$it" }
+            }
+        }
+        val controller = PageTranslationController(this, settingsStore, gateway, loader)
+        val blocks = (0 until 85).map { "B$it" }
+        controller.onTextBlocks(blocks)
+        controller.translateText()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(3, call)
+        assertEquals(1, state.textWarnings)
+        assertEquals("HTTP 500: chunk rusak", state.error)
+        val translated = state.translations!!.associate { it.index to it.translated }
+        assertEquals(45, translated.size)
+        assertEquals("OK-B0", translated[0])
+        assertEquals("OK-B84", translated[84])
+        assertNull(translated[40])
+        assertFalse(state.isLoading)
     }
 }

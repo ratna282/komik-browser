@@ -304,7 +304,59 @@ class AiClientTest {
         assertTrue(error is AiException)
     }
 
+    @Test fun retriesOnceOn429HonoringRetryAfterHeader() {
+        server.enqueue(MockResponse().setResponseCode(429).setHeader("Retry-After", "1").setBody("{\"error\":{\"message\":\"slow down\"}}"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"choices\":[{\"message\":{\"content\":\"Halo\"}}]}"))
+
+        val started = System.currentTimeMillis()
+        val result = runBlocking { client.translateText(settings, "Halo") }
+        val elapsed = System.currentTimeMillis() - started
+
+        assertEquals("Halo", result)
+        assertEquals(2, server.requestCount)
+        assertTrue("should wait for Retry-After: $elapsed ms", elapsed >= 900)
+    }
+
+    @Test fun retriesOnceOn5xxThenSucceeds() {
+        server.enqueue(MockResponse().setResponseCode(503).setBody("down"))
+        server.enqueue(MockResponse().setResponseCode(200).setBody("{\"choices\":[{\"message\":{\"content\":\"Ok\"}}]}"))
+
+        val result = runBlocking { client.translateText(settings, "Halo") }
+
+        assertEquals("Ok", result)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun structuredErrorCodeIsExposedAnd4xxIsNotRetried() {
+        server.enqueue(MockResponse().setResponseCode(400).setBody("{\"error\":{\"message\":\"bad model\"}}"))
+
+        val error = runCatching { runBlocking { client.translateText(settings, "Halo") } }.exceptionOrNull()
+
+        assertTrue(error is AiException)
+        assertEquals("HTTP_400", (error as AiException).code)
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun pageTextWithContextSendsContextForContinuation() {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody("{\"choices\":[{\"message\":{\"content\":\"{\\\"translations\\\":[{\\\"id\\\":0,\\\"text\\\":\\\"Hello\\\"}]}\"}}]}"),
+        )
+
+        val result = runBlocking {
+            client.translatePageTextWithContext(settings, listOf("Lanjutan"), listOf("Baris sebelumnya"))
+        }
+
+        assertEquals(listOf("Hello"), result)
+        val body = JSONObject(server.takeRequest().body.readUtf8())
+        val user = body.getJSONArray("messages").getJSONObject(1).getString("content")
+        assertTrue(user.contains("Baris sebelumnya"))
+        assertTrue(user.contains("[0] Lanjutan"))
+    }
+
     @Test fun ioFailureBecomesConnectionAiException() {
+
         val dead = MockWebServer()
         dead.start()
         val url = dead.url("/v1").toString()

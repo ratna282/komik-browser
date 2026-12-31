@@ -3,6 +3,7 @@ package com.rafiramadhan.komikbrowser.translator
 import android.util.Base64
 import com.rafiramadhan.komikbrowser.settings.AiSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -14,7 +15,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.TimeUnit
 
-class AiClient(httpClient: OkHttpClient) : AiGateway {
+class AiClient(httpClient: OkHttpClient) : AiGateway, ContextAwareTextGateway {
     private val client: OkHttpClient = httpClient.newBuilder()
         .connectTimeout(90, TimeUnit.SECONDS)
         .readTimeout(90, TimeUnit.SECONDS)
@@ -81,22 +82,28 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
     }
 
     override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> =
-        withContext(Dispatchers.IO) {
-            val messages = JSONArray()
-                .put(
-                    JSONObject()
-                        .put("role", "system")
-                        .put("content", PromptBuilder.pageTextSystemPrompt(settings.targetLanguage, settings.styleInstruction)),
-                )
-                .put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("content", PromptBuilder.pageTextUserPrompt(blocks)),
-                )
-            val payload = JSONObject().put("model", settings.model).put("messages", messages)
-            val body = execute(jsonRequest(AiUrl.chatCompletionsUrl(settings.baseUrl), settings.apiKey, payload))
-            ResponseParser.parsePageTranslations(extractContent(body), blocks.size)
-        }
+        translatePageTextWithContext(settings, blocks, emptyList())
+
+    override suspend fun translatePageTextWithContext(
+        settings: AiSettings,
+        blocks: List<String>,
+        context: List<String>,
+    ): List<String?> = withContext(Dispatchers.IO) {
+        val messages = JSONArray()
+            .put(
+                JSONObject()
+                    .put("role", "system")
+                    .put("content", PromptBuilder.pageTextSystemPrompt(settings.targetLanguage, settings.styleInstruction)),
+            )
+            .put(
+                JSONObject()
+                    .put("role", "user")
+                    .put("content", PromptBuilder.pageTextUserPrompt(blocks, context)),
+            )
+        val payload = JSONObject().put("model", settings.model).put("messages", messages)
+        val body = execute(jsonRequest(AiUrl.chatCompletionsUrl(settings.baseUrl), settings.apiKey, payload))
+        ResponseParser.parsePageTranslations(extractContent(body), blocks.size)
+    }
 
     override suspend fun detectImageText(
         settings: AiSettings,
@@ -134,25 +141,55 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
     private fun jsonRequest(url: String, apiKey: String, payload: JSONObject): Request =
         requestBuilder(url, apiKey).post(payload.toString().toRequestBody(JSON_MEDIA_TYPE)).build()
 
-    private fun execute(request: Request): String {
-        try {
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (!response.isSuccessful) {
-                    val message = runCatching {
-                        JSONObject(body).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
-                    }.getOrNull() ?: body.take(200).ifBlank { response.message }
-                    throw AiException("HTTP ${response.code}: $message")
+    /** Satu kali retry dengan exponential backoff untuk 429/5xx/jaringan; menghormati Retry-After. */
+    private suspend fun execute(request: Request): String {
+        var attempt = 0
+        while (true) {
+            try {
+                client.newCall(request).execute().use { response ->
+                    val body = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) {
+                        val message = runCatching {
+                            JSONObject(body).optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }
+                        }.getOrNull() ?: body.take(200).ifBlank { response.message }
+                        val retryAfter = response.header("Retry-After")?.trim()?.toLongOrNull()
+                            ?.takeIf { it > 0 }
+                            ?.let { (it * 1000L).coerceAtMost(MAX_RETRY_AFTER_MS) }
+                        throw AiException("HTTP ${response.code}: $message", "HTTP_${response.code}", retryAfter)
+                    }
+                    return body
                 }
-                return body
+            } catch (e: AiException) {
+                if (attempt == 0 && isRetryable(e)) {
+                    val wait = e.retryAfterMs ?: (RETRY_BASE_MS shl attempt)
+                    if (wait > 0) delay(wait)
+                    attempt++
+                    continue
+                }
+                throw e
+            } catch (e: InterruptedIOException) {
+                if (attempt == 0) {
+                    delay(RETRY_BASE_MS shl attempt)
+                    attempt++
+                    continue
+                }
+                throw AiException("Permintaan ke model timeout. Coba lagi.", "TIMEOUT")
+            } catch (e: IOException) {
+                if (attempt == 0) {
+                    delay(RETRY_BASE_MS shl attempt)
+                    attempt++
+                    continue
+                }
+                throw AiException("Gagal terhubung ke model. Periksa koneksi jaringan. Detail: ${e.message}", "NETWORK")
             }
-        } catch (e: AiException) {
-            throw e
-        } catch (e: InterruptedIOException) {
-            throw AiException("Permintaan ke model timeout. Coba lagi.")
-        } catch (e: IOException) {
-            throw AiException("Gagal terhubung ke model. Periksa koneksi jaringan. Detail: ${e.message}")
         }
+    }
+
+    private fun isRetryable(e: AiException): Boolean {
+        val code = e.code ?: return false
+        if (code == "HTTP_429") return true
+        val http = code.removePrefix("HTTP_").toIntOrNull()
+        return http != null && http in 500..599
     }
 
     private fun extractContent(body: String): String {
@@ -176,6 +213,8 @@ class AiClient(httpClient: OkHttpClient) : AiGateway {
 
     private companion object {
         const val INVALID_RESPONSE = "Respons model bukan JSON yang valid."
+        const val RETRY_BASE_MS = 250L
+        const val MAX_RETRY_AFTER_MS = 10_000L
         val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
     }
 }

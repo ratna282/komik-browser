@@ -40,6 +40,17 @@ class PageTextChunkerTest {
         assertEquals(listOf(1, 2), chunks[1].indices)
     }
 
+    @Test fun followingChunkCarriesAtMostTwoTrailingContextLines() {
+        val lastBlock = "Baris satu\nBaris dua\nBaris tiga"
+        val blocks = (0 until 39).map { "isi-$it" } + lastBlock + (0 until 6).map { "isi-$it" }
+        val chunks = PageTextChunker.chunk(blocks)
+        assertEquals(2, chunks.size)
+        assertTrue(chunks[0].context.isEmpty())
+        assertEquals(listOf("Baris dua", "Baris tiga"), chunks[1].context)
+        assertEquals(40, chunks[0].blocks.size)
+        assertEquals(6, chunks[1].blocks.size)
+    }
+
     @Test fun exactlyLimitStaysTogether() {
         val blocks = List(PageTextChunker.MAX_BLOCKS) { "a" }
         assertEquals(1, PageTextChunker.chunk(blocks).size)

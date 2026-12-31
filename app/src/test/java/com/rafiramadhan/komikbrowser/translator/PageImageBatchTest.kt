@@ -559,4 +559,66 @@ class PageImageBatchTest {
         assertTrue(controller.state.value.imageItems.isEmpty())
         assertFalse(controller.state.value.imageBatchRunning)
     }
+
+    @Test fun nonVisionErrorStopsBothImageWorkersWithSingleClearMessage() = runTest {
+        var calls = 0
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            calls++
+            throw AiException("HTTP 400: model does not support image input", "HTTP_400")
+        })
+        controller.onImages((0 until 6).map { image(it) })
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(PageTranslationController.NON_VISION_MESSAGE, state.error)
+        assertTrue(state.imageItems.all { it.status == ImageItemStatus.ERROR })
+        assertTrue(state.imageItems.all { it.error == PageTranslationController.NON_VISION_MESSAGE })
+        assertTrue("two workers may each fail once before stopping, got $calls", calls <= 2)
+        assertEquals(6, state.imageProgressDone)
+        assertEquals(6, state.imageProgressFailed)
+        assertFalse(state.imageBatchRunning)
+    }
+
+    @Test fun allModeStillCompletesTextWhenImageModelIsNonVision() = runTest {
+        gateway.pageResult = listOf("Terjemahan")
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            throw AiException("HTTP 422: vision unsupported", "HTTP_422")
+        })
+        controller.setMode(PageTranslationMode.ALL)
+        controller.onTextBlocks(listOf("Asli"))
+        controller.onImages(listOf(image(0)))
+        controller.translateText()
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(listOf("Terjemahan"), state.translations!!.map { it.translated })
+        assertEquals(PageTranslationController.NON_VISION_MESSAGE, state.error)
+        assertEquals(ImageItemStatus.ERROR, state.imageItems.single().status)
+        assertFalse(state.isLoading)
+        assertFalse(state.imageBatchRunning)
+    }
+
+    @Test fun slowSliceTimesOutPerSliceAndDoesNotBlockOtherImage() = runTest {
+        val controller = newController(
+            imageBytes(height = 200),
+            detector = ImageTextDetector { _, _, _, _, _ ->
+                throw AiException("timeout", "TIMEOUT")
+            },
+        )
+        controller.onImages(listOf(image(0), image(1)))
+        controller.translateAllImages()
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertTrue(state.imageItems.all { it.status == ImageItemStatus.ERROR })
+        assertEquals(2, state.imageProgressFailed)
+        assertEquals(ImageItemStatus.ERROR, state.imageItems[0].status)
+        assertEquals(2, state.imageProgressDone)
+    }
+
+    @Test fun imageTimeoutConstantIsPerSliceRange() {
+        assertTrue(PageTranslationController.IMAGE_TIMEOUT_MS in 15_000L..20_000L)
+    }
 }

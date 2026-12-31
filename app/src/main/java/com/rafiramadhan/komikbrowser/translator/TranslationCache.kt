@@ -1,5 +1,7 @@
 package com.rafiramadhan.komikbrowser.translator
 
+import android.os.Handler
+import android.os.Looper
 import com.rafiramadhan.komikbrowser.settings.KeyValueStore
 import org.json.JSONArray
 import org.json.JSONObject
@@ -14,9 +16,37 @@ class TranslationCache(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean =
             size > maxMemory
     }
+    private var dirty = false
+    private val handler: Handler? = runCatching { Handler(Looper.getMainLooper()) }.getOrNull()
+    private val flushRunnable = Runnable { flush() }
 
     init {
         loadPersisted()
+    }
+
+    /** Jumlah entri (teks + gambar) di memori. */
+    @Synchronized
+    fun entryCount(): Int = memory.size
+
+    /** Tulis segera seluruh perubahan tertunda ke penyimpanan. */
+    @Synchronized
+    fun flush() {
+        if (!dirty) return
+        dirty = false
+        persist()
+    }
+
+    private fun schedulePersist() {
+        dirty = true
+        val h = handler
+        if (h == null || Looper.getMainLooper() == null) {
+            flush()
+            return
+        }
+        runCatching {
+            h.removeCallbacks(flushRunnable)
+            h.postDelayed(flushRunnable, FLUSH_DEBOUNCE_MS)
+        }.onFailure { flush() }
     }
 
     private fun loadPersisted() {
@@ -47,31 +77,44 @@ class TranslationCache(
         target.putString(KEY, json.toString())
     }
 
-    fun textKey(block: String, language: String, style: String): String =
+    /** Kunci teks selalu memuat metadata bahasa, gaya, model, dan versi prompt. */
+    fun textKey(
+        block: String,
+        language: String,
+        style: String,
+        model: String = "",
+        promptVersion: String = PROMPT_VERSION,
+    ): String =
         sha256Hex(
-            "text\u0000${language.trim().lowercase()}\u0000${style.trim()}\u0000$block".toByteArray(Charsets.UTF_8),
+            "text\u0000${language.trim().lowercase()}\u0000${style.trim()}\u0000${model.trim()}\u0000$promptVersion\u0000$block"
+                .toByteArray(Charsets.UTF_8),
         )
 
-    fun imageKey(bytes: ByteArray): String = sha256Hex(bytes)
+    /** Kunci gambar (penuh maupun slice) memuat metadata yang sama seperti kunci teks. */
+    fun imageKey(
+        bytes: ByteArray,
+        language: String = "",
+        style: String = "",
+        model: String = "",
+        promptVersion: String = PROMPT_VERSION,
+    ): String {
+        val meta = "image\u0000${language.trim().lowercase()}\u0000${style.trim()}\u0000${model.trim()}\u0000$promptVersion\u0000"
+        return sha256Hex(meta.toByteArray(Charsets.UTF_8) + sha256Hex(bytes).toByteArray(Charsets.UTF_8))
+    }
 
     @Synchronized
-    fun getText(key: String): String? {
-        val text = memory[key] ?: return null
-        persist()
-        return text
-    }
+    fun getText(key: String): String? = memory[key]
 
     @Synchronized
     fun putText(key: String, value: String) {
         if (key.isBlank() || value.isBlank()) return
         memory[key] = value
-        persist()
+        schedulePersist()
     }
 
     @Synchronized
     fun getImage(key: String): List<TranslationBlock>? {
         val raw = memory[key] ?: return null
-        persist()
         return decodeImage(raw)
     }
 
@@ -79,14 +122,18 @@ class TranslationCache(
     fun putImage(key: String, blocks: List<TranslationBlock>) {
         if (key.isBlank()) return
         memory[key] = encodeImage(blocks)
-        persist()
+        schedulePersist()
     }
 
     @Synchronized
     fun clear() {
+        handler?.removeCallbacks(flushRunnable)
+        dirty = false
         memory.clear()
         store?.putString(KEY, "{}")
     }
+
+    fun clearCache() = clear()
 
     private fun encodeImage(blocks: List<TranslationBlock>): String {
         val array = JSONArray()
@@ -128,6 +175,9 @@ class TranslationCache(
     }
 
     companion object {
-        const val KEY = "translation_cache_v1"
+        /** Naik ke v2: entri lama tanpa metadata diabaikan aman. */
+        const val KEY = "translation_cache_v2"
+        const val PROMPT_VERSION = "2.1"
+        const val FLUSH_DEBOUNCE_MS = 400L
     }
 }

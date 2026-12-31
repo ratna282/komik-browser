@@ -11,7 +11,8 @@ data class LocalTextFile(val title: String, val text: String)
 class TxtFileException(message: String) : Exception(message)
 
 object TxtFileReader {
-    const val MAX_BYTES = 2 * 1024 * 1024
+    /** Dinaikkan dari 2 MB; pembacaan tetap streaming dan dibatasi agar aman dari OOM. */
+    const val MAX_BYTES = 8 * 1024 * 1024
 
     fun read(context: Context, uriString: String): LocalTextFile {
         val uri = runCatching { Uri.parse(uriString) }.getOrNull()
@@ -64,11 +65,52 @@ object TxtFileReader {
         return out.toByteArray()
     }
 
-    private fun decode(bytes: ByteArray): String =
-        bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    internal fun decode(bytes: ByteArray): String {
+        val text = when {
+            bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte() && bytes[2] == 0xBF.toByte() ->
+                String(bytes, 3, bytes.size - 3, Charsets.UTF_8)
+            bytes.size >= 2 && bytes[0] == 0xFF.toByte() && bytes[1] == 0xFE.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16LE)
+            bytes.size >= 2 && bytes[0] == 0xFE.toByte() && bytes[1] == 0xFF.toByte() ->
+                String(bytes, 2, bytes.size - 2, Charsets.UTF_16BE)
+            isValidUtf8(bytes) -> String(bytes, Charsets.UTF_8)
+            looksLikeShiftJis(bytes) -> runCatching { String(bytes, charset("Shift_JIS")) }.getOrElse { String(bytes, Charsets.ISO_8859_1) }
+            else -> String(bytes, charset("windows-1252"))
+        }
+        return text.removePrefix("\uFEFF").replace("\r\n", "\n").replace('\r', '\n')
+    }
+
+    private fun isValidUtf8(bytes: ByteArray): Boolean {
+        val decoder = Charsets.UTF_8.newDecoder()
+            .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+            .onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return runCatching { decoder.decode(java.nio.ByteBuffer.wrap(bytes)); true }.getOrDefault(false)
+    }
+
+    private fun looksLikeShiftJis(bytes: ByteArray): Boolean {
+        var pairs = 0
+        var i = 0
+        while (i + 1 < bytes.size) {
+            val b = bytes[i].toInt() and 0xFF
+            val next = bytes[i + 1].toInt() and 0xFF
+            val lead = (b in 0x81..0x9F) || (b in 0xE0..0xEF)
+            val trail = (next in 0x40..0x7E) || (next in 0x80..0xFC)
+            if (lead && trail) {
+                pairs++
+                i += 2
+            } else {
+                i++
+            }
+        }
+        if (pairs < 2) return false
+        val decoder = runCatching { charset("Shift_JIS").newDecoder() }.getOrNull() ?: return false
+        decoder.onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
+        decoder.onUnmappableCharacter(java.nio.charset.CodingErrorAction.REPORT)
+        return runCatching { decoder.decode(java.nio.ByteBuffer.wrap(bytes)); true }.getOrDefault(false)
+    }
 
     const val DEFAULT_TITLE = "Teks lokal"
-    const val TOO_LARGE = "File terlalu besar (maksimal 2 MB)."
+    const val TOO_LARGE = "File terlalu besar (maksimal 8 MB)."
     const val NOT_FOUND = "File tidak ditemukan."
     const val READ_FAILED = "Gagal membaca file teks."
     const val UNSUPPORTED = "Format file tidak didukung. Pilih file .txt."

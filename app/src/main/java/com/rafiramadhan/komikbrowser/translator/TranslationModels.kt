@@ -10,7 +10,20 @@ data class TranslationBlock(val rect: BlockRect, val original: String, val trans
 
 data class PickedImage(val bytes: ByteArray, val mimeType: String, val width: Int, val height: Int)
 
-class AiException(message: String, val code: String? = null) : Exception(message)
+class AiException(
+    message: String,
+    val code: String? = null,
+    val retryAfterMs: Long? = null,
+) : Exception(message)
+
+/** Gateway opsional yang mendukung konteks kesinambungan antar chunk teks. */
+interface ContextAwareTextGateway {
+    suspend fun translatePageTextWithContext(
+        settings: AiSettings,
+        blocks: List<String>,
+        context: List<String>,
+    ): List<String?>
+}
 
 interface AiGateway {
     suspend fun listModels(baseUrl: String, apiKey: String): List<String>
@@ -93,6 +106,7 @@ data class PageTranslationState(
     val skipLikelyNonComic: Boolean = true,
     val sessionRequests: Int = 0,
     val sessionCacheHits: Int = 0,
+    val textWarnings: Int = 0,
 )
 
 data class TranslatorUiState(

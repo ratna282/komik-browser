@@ -128,6 +128,18 @@ class PromptParserTest {
         assertTrue(prompt.contains("\"id\""))
     }
 
+    @Test fun pageTextUserPromptIncludesReadOnlyContextMaxTwoLines() {
+        val prompt = PromptBuilder.pageTextUserPrompt(
+            listOf("Lanjutan"),
+            context = listOf("Baris satu", "Baris dua", "Baris tiga"),
+        )
+        assertTrue(prompt.contains("Konteks sebelum ini"))
+        assertTrue(prompt.contains("Baris dua"))
+        assertTrue(prompt.contains("Baris tiga"))
+        assertFalse(prompt.contains("Baris satu"))
+        assertTrue(prompt.contains("[0] Lanjutan"))
+    }
+
     @Test fun parsePageTranslationsReadsFencedJsonAndKeepsMissingIdsNull() {
         val content = """
             Berikut:
