@@ -91,4 +91,31 @@ class AdblockScriptsTest {
                 hasUserGesture = false
             ))
     }
+
+    @Test fun cosmeticCssNeverTargetsDocumentRootsOrCaptchaModals() {
+        val css = scripts.cosmeticCssString("komik.test")
+        assertFalse(css.contains("html {"))
+        assertFalse(css.contains("body {"))
+        assertFalse(css.contains("#app"))
+        assertFalse(css.contains("#root"))
+        assertFalse(css.contains("captcha", ignoreCase = true) && css.contains("display: none"))
+    }
+
+    @Test fun cosmeticInjectionScriptIsAnIifeUsingTextContentAndSafeQuoting() {
+        val css = ".iklan { display: none !important; }\n</style><script>alert(1)</script>"
+        val script = scripts.cosmeticInjectionScript(css)
+        assertTrue(script.startsWith("(function(){"))
+        assertTrue(script.endsWith("})();"))
+        assertTrue(script.contains("textContent"))
+        assertTrue(script.contains("\\\"") || script.contains("\\u003c") || !script.contains("</script>"))
+        assertFalse(script.contains("javascript:"))
+        assertEquals("", scripts.cosmeticInjectionScript(""))
+    }
+
+    @Test fun engineCosmeticSelectorsAreFilteredBeforeInjection() {
+        val dangerous = listOf("html", "body", "#app", "#root", ".captcha-modal", ".login-modal", ".gc-bubbleDefault")
+        val safe = listOf(".ad-banner", "#ads-top", "div.promo")
+        val filtered = AdblockScripts.sanitizeSelectors(dangerous + safe)
+        assertEquals(safe, filtered)
+    }
 }

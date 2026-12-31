@@ -304,6 +304,28 @@ class AdblockDnsControllerTest {
         assertFalse(controller.isRequestBlocked("https://example.com/a.js", pageHost = "halaman.test"))
     }
 
+    @Test fun antiBotCaptchaAndChallengeHostsAreAlwaysAllowedUnlessManuallyBlocked() = runTest {
+        val controller = newController()
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
+        cachedBlocked = "challenges.cloudflare.com"
+        assertFalse(controller.isRequestBlocked("https://challenges.cloudflare.com/cdn-cgi/challenge-platform/x", pageHost = "situs.test"))
+        assertFalse(controller.isRequestBlocked("https://www.google.com/recaptcha/api.js", pageHost = "situs.test"))
+        assertFalse(controller.isRequestBlocked("https://hcaptcha.com/1/api.js", pageHost = "situs.test"))
+        assertFalse(controller.isRequestBlocked("https://cdn-cgi.example/scripts/x.js", pageHost = "situs.test"))
+
+        // Aturan kustom pengguna tetap menang atas bypass anti-bot (pemblokiran manual eksplisit).
+        storage.saveConfig(
+            storage.loadConfig().copy(
+                customBlockRules = "||hcaptcha.com^\n||cdn.example/cdn-cgi/^\n",
+            ),
+        )
+        controller.refresh()
+        controller.refreshFilterEngine()
+        assertTrue(controller.isRequestBlocked("https://hcaptcha.com/1/api.js", pageHost = "situs.test"))
+        assertTrue(controller.isRequestBlocked("https://cdn.example/cdn-cgi/challenge-platform/x", pageHost = "situs.test"))
+        cacheCleanup()
+    }
+
     @Test fun requestBlockingFallsBackToDnsAndWarmCache() = runTest {
         val controller = newController()
         controller.saveAndUse("https://dns.test/q", strictMode = false)

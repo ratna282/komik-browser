@@ -1,43 +1,153 @@
 package com.rafiramadhan.komikbrowser.adblock
 
-import okio.ByteString
+import java.net.URLEncoder
+
+/** Respons pengganti lengkap dengan MIME akurat dan status HTTP. */
+data class SurrogatePayload(
+    val mimeType: String,
+    val encoding: String?,
+    val statusCode: Int,
+    val reasonPhrase: String,
+    val body: ByteArray,
+)
 
 /**
  * Surrogate responses untuk menggantikan konten yang diblokir dengan
- * respons yang aman (empty/text/plain/1x1 pixel) tanpa memicu perilaku
- * sisi client yang merusak.
+ * respons yang aman tanpa memicu perilaku sisi client yang merusak.
  *
- * - Script (.js / Sec-Fetch-Dest script)  -> 200 OK body kosong (JS noop)
- * - Stylesheet (.css)                     -> 200 OK text/css kosong
- * - Pixel/gambar tracker                 -> 200 OK GIF 1x1 transparan
- * - JSON / XHR / lainnya                 -> 204 No Content
+ * - Script  -> 200 application/javascript berisi komentar noop "blocked"
+ * - CSS     -> 200 text/css (kosong atau CSS kosmetik yang valid)
+ * - Gambar  -> 200 image/gif|png|jpeg piksel 1x1 transparan
+ * - JSON    -> 200 application/json `{}`
+ * - Lainnya -> 200 text/plain kosong
+ * - Halaman utama (main frame) yang diblokir TIDAK memakai surrogate kosong,
+ *   melainkan halaman HTML blokir internal berstatus 403.
  */
 class AdblockSurrogates {
 
+    /** Menentukan MIME akurat dari Content-Type atau petunjuk URL. */
+    fun surrogateMimeType(contentType: String?, fullUrl: String?): String {
+        val normalized = contentType?.substringBefore(';')?.trim()?.lowercase().orEmpty()
+        when (normalized) {
+            "text/javascript", "application/javascript", "application/x-javascript" -> return "application/javascript"
+            "text/css" -> return "text/css"
+            "image/gif" -> return "image/gif"
+            "image/png" -> return "image/png"
+            "image/jpeg", "image/jpg" -> return "image/jpeg"
+            "application/json", "text/json" -> return "application/json"
+        }
+        val lower = fullUrl?.lowercase().orEmpty()
+        return when {
+            lower.endsWith(".js") || lower.contains("/javascript") -> "application/javascript"
+            lower.endsWith(".css") || lower.contains("/css") -> "text/css"
+            lower.endsWith(".gif") || lower.contains("tracker") || lower.contains("pixel") -> "image/gif"
+            lower.endsWith(".png") -> "image/png"
+            lower.endsWith(".jpg") || lower.endsWith(".jpeg") -> "image/jpeg"
+            lower.endsWith(".json") || lower.contains("/xhr") || lower.contains("/api") -> "application/json"
+            else -> "text/plain"
+        }
+    }
+
     /** Menghasilkan surrogate response body berdasarkan content type dan URL. */
     fun surrogateResponse(contentType: String?, fullUrl: String?, cosmeticHidingEnabled: Boolean): ByteArray {
-        val cssHiding = if (cosmeticHidingEnabled) buildCosmeticCss(fullUrl) else ByteArray(0)
-
-        return when (contentType) {
-            "text/javascript", "application/javascript" -> ByteArray(0)
-            "text/css" -> cssHiding
+        val mime = surrogateMimeType(contentType, fullUrl)
+        return when (mime) {
+            "application/javascript" -> BLOCKED_JS.toByteArray(Charsets.UTF_8)
+            "text/css" -> if (cosmeticHidingEnabled) buildCosmeticCss(fullUrl) else ByteArray(0)
             "image/gif" -> gif1x1Transparent()
             "image/png" -> png1x1Transparent()
             "image/jpeg" -> jpeg1x1Transparent()
-            else -> when {
-                fullUrl == null -> ByteArray(0)
-                fullUrl.lowercase().endsWith(".js") -> ByteArray(0)
-                fullUrl.lowercase().endsWith(".css") -> cssHiding
-                fullUrl.lowercase().endsWith(".gif") ||
-                    fullUrl.contains("tracker") ||
-                    fullUrl.contains("pixel") -> gif1x1Transparent()
-                fullUrl.lowercase().endsWith(".json") ||
-                    fullUrl.contains("/xhr") ||
-                    fullUrl.contains("/api") -> ByteArray(0)
-                else -> ByteArray(0)
-            }
+            "application/json" -> "{}".toByteArray(Charsets.UTF_8)
+            else -> ByteArray(0)
         }
     }
+
+    /** Payload surrogate 200 OK dengan MIME, encoding, dan status yang akurat. */
+    fun surrogatePayload(
+        contentType: String?,
+        fullUrl: String?,
+        cosmeticHidingEnabled: Boolean,
+    ): SurrogatePayload {
+        val mime = surrogateMimeType(contentType, fullUrl)
+        val encoding = when (mime) {
+            "application/javascript", "text/css", "application/json", "text/plain" -> "utf-8"
+            else -> null
+        }
+        return SurrogatePayload(
+            mimeType = mime,
+            encoding = encoding,
+            statusCode = 200,
+            reasonPhrase = "OK",
+            body = surrogateResponse(contentType, fullUrl, cosmeticHidingEnabled),
+        )
+    }
+
+    /** Halaman HTML blokir internal untuk navigasi utama (main frame). */
+    fun blockPageHtml(host: String, originalUrl: String, source: String): String {
+        val safeHost = escapeHtml(host)
+        val sourceCode = source.uppercase().ifBlank { "CUSTOM" }
+        val reasonLabel = when (sourceCode) {
+            "CUSTOM" -> "Aturan blokir kustom"
+            "FILTER_LIST" -> "Filter list"
+            "BUILT_IN" -> "Daftar blokir bawaan"
+            "DNS" -> "DNS Aman (DoH)"
+            "POPUP" -> "Perlindungan popup"
+            else -> "Pengaturan blokir"
+        }
+        val reason = "$reasonLabel ($sourceCode)"
+        val encodedHost = URLEncoder.encode(host, "UTF-8")
+        val encodedUrl = URLEncoder.encode(originalUrl, "UTF-8")
+        val allowHref = "komik-allow://site?host=$encodedHost&url=$encodedUrl"
+        return """
+            <!DOCTYPE html>
+            <html lang="id">
+            <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>Situs diblokir</title>
+            <style>
+            * { box-sizing: border-box; }
+            body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+                   padding: 24px; background: #fafafa; color: #1c1b1f;
+                   font-family: -apple-system, Roboto, "Segoe UI", sans-serif; }
+            main { width: 100%; max-width: 420px; background: #ffffff; border: 1px solid #e5e1e9;
+                   border-radius: 20px; padding: 24px; box-shadow: 0 2px 8px rgba(0,0,0,.08); }
+            .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; background: #ffdad6;
+                     color: #93000a; font-size: 12px; font-weight: 600; margin-bottom: 12px; }
+            h1 { margin: 0 0 8px; font-size: 22px; }
+            .host { font-size: 15px; font-weight: 600; word-break: break-all; margin: 0 0 8px; }
+            p { margin: 0 0 12px; font-size: 14px; line-height: 1.5; color: #49454f; }
+            .reason { font-size: 13px; color: #49454f; margin-bottom: 20px; }
+            a.btn { display: block; text-align: center; text-decoration: none; padding: 14px 16px;
+                    border-radius: 12px; font-size: 15px; font-weight: 600; margin-top: 10px; }
+            a.primary { background: #4338ca; color: #ffffff; }
+            a.secondary { border: 1px solid #79747e; color: #1c1b1f; }
+            </style>
+            </head>
+            <body>
+            <main>
+              <div class="badge">Diblokir</div>
+              <h1>Situs diblokir</h1>
+              <p class="host">$safeHost</p>
+              <p>Situs ini diblokir oleh pengaturan blokir iklan &amp; pelacak di Komik Browser.</p>
+              <p class="reason">Alasan: $reason</p>
+              <a class="btn primary" href="$allowHref">Izinkan situs ini &amp; muat ulang</a>
+              <a class="btn secondary" href="komik-back://back">Kembali</a>
+            </main>
+            </body>
+            </html>
+        """.trimIndent()
+    }
+
+    /** Payload halaman blokir 403 UTF-8 untuk main frame. */
+    fun blockPagePayload(host: String, originalUrl: String, source: String): SurrogatePayload =
+        SurrogatePayload(
+            mimeType = "text/html",
+            encoding = "utf-8",
+            statusCode = 403,
+            reasonPhrase = "Forbidden",
+            body = blockPageHtml(host, originalUrl, source).toByteArray(Charsets.UTF_8),
+        )
 
     /** GIF 1x1 transparan dalam byte array. */
     fun gif1x1Transparent(): ByteArray {
@@ -89,29 +199,34 @@ class AdblockSurrogates {
         )
     }
 
-    /** Membangun CSS kosmetik hiding untuk halaman tertentu. */
+    /** Membangun CSS kosmetik yang valid untuk halaman tertentu. */
     private fun buildCosmeticCss(fullUrl: String?): ByteArray {
         val host = fullUrl
             ?.lowercase()
             ?.trim()
             ?.removePrefix("https://")
-            ?.split("/")[0] ?: ""
-
-        if (host.isEmpty()) return ByteArray(0)
+            ?.removePrefix("http://")
+            ?.split("/")?.firstOrNull() ?: ""
 
         val sb = StringBuilder()
-        sb.append("#@#.komik-browser-ad-overlay {\n  display: none !important;\n}\n")
-        sb.append("#@#.komik-browser-popup-guard {\n  display: none !important;\n}\n")
-
+        sb.append("#komik-browser-ad-overlay, .komik-browser-ad-overlay { display: none !important; }\n")
+        sb.append("#komik-browser-popup-guard { display: none !important; }\n")
         if (host.isNotEmpty()) {
-            sb.append("#@#.")
-            sb.append(host.replace(".", "\\."))
-            sb.append("-ad {\n  display: none !important;\n}\n")
-            sb.append("#@#.")
-            sb.append(host.replace(".", "\\."))
-            sb.append("-popup {\n  display: none !important;\n}\n")
+            val safeHost = host.replace(".", "\\.")
+            sb.append(".$safeHost-ad { display: none !important; }\n")
+            sb.append(".$safeHost-popup { display: none !important; }\n")
         }
+        return sb.toString().toByteArray(Charsets.UTF_8)
+    }
 
-        return sb.toString().toByteArray()
+    private fun escapeHtml(value: String): String = value
+        .replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+
+    companion object {
+        const val BLOCKED_JS = "/* blocked */"
     }
 }

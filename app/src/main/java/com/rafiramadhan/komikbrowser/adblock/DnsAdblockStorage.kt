@@ -19,7 +19,7 @@ class DnsAdblockStorage(val store: KeyValueStore) {
                 customAllowRules = stringValue(json.opt("customAllowRules"), null),
                 autoUpdateFilters = json.optBoolean("autoUpdateFilters", false),
                 cosmeticHidingEnabled = json.optBoolean("cosmeticHidingEnabled", false),
-                internalDnsEnabled = json.optBoolean("internalDnsEnabled", true),
+                internalDnsEnabled = json.optBoolean("internalDnsEnabled", false),
                 popupGuardEnabled = json.optBoolean("popupGuardEnabled", true),
                 blockFirstLoad3p = json.optBoolean("blockFirstLoad3p", false),
             )

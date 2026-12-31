@@ -188,4 +188,118 @@ class InternalDnsFetchClientTest {
         assertEquals(0, dohServer.requestCount)
         assertTrue(true)
     }
+
+    @Test fun mainFrameAndDocumentRequestsFallBackWithoutResolving() = runBlocking {
+        assertNull(client.fetch(InterceptedRequest(targetUrl("/page"), "GET", isForMainFrame = true), dohUrl()))
+        assertNull(
+            client.fetch(
+                InterceptedRequest(targetUrl("/doc"), "GET", mapOf("Sec-Fetch-Dest" to "document", "Accept" to "text/html")),
+                dohUrl(),
+            ),
+        )
+        assertNull(
+            client.fetch(
+                InterceptedRequest(targetUrl("/frame"), "GET", mapOf("Sec-Fetch-Dest" to "iframe")),
+                dohUrl(),
+            ),
+        )
+        assertNull(
+            client.fetch(
+                InterceptedRequest(targetUrl("/api/x"), "GET", mapOf("Sec-Fetch-Dest" to "empty")),
+                dohUrl(),
+            ),
+        )
+        assertEquals(0, dohServer.requestCount)
+        assertEquals(0, webServer.requestCount)
+    }
+
+    @Test fun challengeAndCaptchaPathsFallBackWithoutResolving() = runBlocking {
+        for (path in listOf(
+            "/cdn-cgi/challenge-platform/h/b/orchestrate/chl_page",
+            "/cdn-cgi/scripts/5c5dd728/cloudflare-static/email-decode.min.js",
+            "/recaptcha/api.js",
+            "/turnstile/v0/api.js",
+        )) {
+            assertNull(path, client.fetch(InterceptedRequest(targetUrl(path), "GET"), dohUrl()))
+        }
+        assertEquals(0, dohServer.requestCount)
+        assertEquals(0, webServer.requestCount)
+    }
+
+    @Test fun setCookieHeadersAreSyncedToCookieSink() = runBlocking {
+        val cookies = mutableListOf<Pair<String, String>>()
+        val syncing = InternalDnsFetchClient(
+            DohDnsResolver(OkHttpClient()),
+            OkHttpClient(),
+            cookieSink = { url, cookie -> cookies += url to cookie },
+        )
+        enqueueDohAnswer("example.test", byteArrayOf(127, 0, 0, 1))
+        webServer.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "text/plain")
+                .addHeader("Set-Cookie", "cf_clearance=abc; Path=/; Secure")
+                .addHeader("Set-Cookie", "sesi=1; Path=/")
+                .setBody("ok"),
+        )
+        val outcome = syncing.fetch(InterceptedRequest(targetUrl(), "GET"), dohUrl())
+        assertTrue(outcome is FetchOutcome.Response)
+        assertEquals(2, cookies.size)
+        assertTrue(cookies.any { it.second.contains("cf_clearance=abc") })
+        assertTrue(cookies.any { it.second.contains("sesi=1") })
+    }
+
+    @Test fun cloudflareChallengeAnd304FallBackToNull() = runBlocking {
+        enqueueDohAnswer("example.test", byteArrayOf(127, 0, 0, 1))
+        webServer.enqueue(
+            MockResponse().setResponseCode(403)
+                .setHeader("cf-mitigated", "challenge")
+                .setHeader("Content-Type", "text/html")
+                .setBody("<html>challenge</html>"),
+        )
+        assertNull(client.fetch(InterceptedRequest(targetUrl("/page"), "GET"), dohUrl()))
+
+        enqueueDohAnswer("example.test", byteArrayOf(127, 0, 0, 1))
+        webServer.enqueue(
+            MockResponse().setResponseCode(503)
+                .setHeader("Server", "cloudflare")
+                .setBody("challenge"),
+        )
+        assertNull(client.fetch(InterceptedRequest(targetUrl("/page2"), "GET"), dohUrl()))
+
+        enqueueDohAnswer("example.test", byteArrayOf(127, 0, 0, 1))
+        webServer.enqueue(MockResponse().setResponseCode(304))
+        assertNull(client.fetch(InterceptedRequest(targetUrl("/cached"), "GET"), dohUrl()))
+    }
+
+    @Test fun contentTypeHeaderSplitsMimeAndCharset() {
+        assertEquals("text/html", parseContentTypeHeader("text/html; charset=UTF-8").first)
+        assertEquals("UTF-8", parseContentTypeHeader("text/html; charset=UTF-8").second)
+        assertEquals("application/json", parseContentTypeHeader("application/json").first)
+        assertNull(parseContentTypeHeader("application/json").second)
+        assertEquals("application/octet-stream", parseContentTypeHeader(null).first)
+        assertNull(parseContentTypeHeader(null).second)
+    }
+
+    @Test fun gzipBodyIsDecodedAndStaleEncodingHeadersStripped() = runBlocking {
+        enqueueDohAnswer("example.test", byteArrayOf(127, 0, 0, 1))
+        val raw = "halo kompresi".toByteArray()
+        val gzipped = ByteArrayOutputStream().also { out ->
+            java.util.zip.GZIPOutputStream(out).use { it.write(raw) }
+        }.toByteArray()
+        webServer.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "text/plain; charset=utf-8")
+                .setHeader("Content-Encoding", "gzip")
+                .setHeader("Content-Length", gzipped.size.toString())
+                .setBody(Buffer().write(gzipped)),
+        )
+        val outcome = client.fetch(
+            InterceptedRequest(targetUrl(), "GET", mapOf("Accept-Encoding" to "gzip, br", "User-Agent" to "UA")),
+            dohUrl(),
+        )
+        val response = outcome as FetchOutcome.Response
+        assertArrayEquals(raw, response.body)
+        assertTrue(response.headers.keys.none { it.equals("Content-Encoding", ignoreCase = true) })
+        assertTrue(response.headers.keys.none { it.equals("Content-Length", ignoreCase = true) })
+    }
 }

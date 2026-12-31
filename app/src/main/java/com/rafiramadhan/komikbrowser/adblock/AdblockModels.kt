@@ -12,7 +12,7 @@ data class AdblockConfig(
     val customAllowRules: String = "",
     val autoUpdateFilters: Boolean = false,
     val cosmeticHidingEnabled: Boolean = false,
-    val internalDnsEnabled: Boolean = true,
+    val internalDnsEnabled: Boolean = false,
     val popupGuardEnabled: Boolean = true,
     val blockFirstLoad3p: Boolean = false,
 )

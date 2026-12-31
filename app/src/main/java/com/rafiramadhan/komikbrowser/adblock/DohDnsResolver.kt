@@ -235,7 +235,6 @@ class DohDnsResolver(
             }
             pos = rdataStart + rdLength
         }
-        if (addresses.isEmpty()) blocked = true
         val ttl = if (minTtl == Long.MAX_VALUE) 60L else minTtl
         return DohLookup(blocked = blocked, addresses = addresses, ttlSeconds = ttl.coerceAtLeast(1L))
     }
@@ -277,9 +276,7 @@ class DohDnsResolver(
         val addresses = mutableListOf<String>()
         var minTtl = Long.MAX_VALUE
         var blocked = status == 3
-        if (answers == null || answers.length() == 0) {
-            blocked = true
-        } else {
+        if (answers != null) {
             for (i in 0 until answers.length()) {
                 val record = answers.optJSONObject(i) ?: continue
                 val type = record.optInt("type", 1)
@@ -294,7 +291,6 @@ class DohDnsResolver(
                     addresses += data
                 }
             }
-            if (addresses.isEmpty()) blocked = true
         }
         val ttl = if (minTtl == Long.MAX_VALUE) 60L else minTtl
         return DohLookup(blocked = blocked, addresses = addresses, ttlSeconds = ttl.coerceAtLeast(1L))

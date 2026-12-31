@@ -86,16 +86,25 @@ object BuiltInBlocklist {
         "adservice",
         "adserving",
         "analytics",
+        "tracking",
     )
 
-    fun isBlockedHost(host: String, mode: TrackerBlockingMode): Boolean {
+    /**
+     * @param pageHost domain halaman yang memuat request. Heuristik label
+     * (ads/analytics/tracking) hanya berlaku untuk request pihak ketiga;
+     * tanpa [pageHost] heuristik tidak diterapkan.
+     */
+    fun isBlockedHost(host: String, mode: TrackerBlockingMode, pageHost: String? = null): Boolean {
         if (mode == TrackerBlockingMode.INACTIVE) return false
         val normalized = host.trim().lowercase().trimEnd('.')
         if (normalized.isEmpty()) return false
         if (matchesAny(normalized, normalHosts)) return true
         if (mode == TrackerBlockingMode.AGGRESSIVE) {
             if (matchesAny(normalized, aggressiveHosts)) return true
-            if (normalized.split('.').any { it in aggressiveLabels }) return true
+            val thirdParty = pageHost != null &&
+                pageHost.isNotBlank() &&
+                FilterRuleEngine.isThirdParty(normalized, pageHost.trim().lowercase().trimEnd('.'))
+            if (thirdParty && normalized.split('.').any { it in aggressiveLabels }) return true
         }
         return false
     }

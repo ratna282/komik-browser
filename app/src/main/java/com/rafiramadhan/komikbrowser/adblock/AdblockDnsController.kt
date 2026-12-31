@@ -389,6 +389,15 @@ class AdblockDnsController(
         if (isBypassedHost(host)) return false
 
         val config = _state.value.config
+        // Host/path anti-bot & captcha selalu diizinkan sebelum filter, built-in,
+        // maupun DoH — kecuali pengguna memblokirnya secara manual lewat aturan kustom.
+        val antiBotHost = AntiBotBypassHosts.isBypassedHost(host) || AntiBotBypassHosts.isAuthHost(host)
+        val antiBotPath = AntiBotBypassHosts.isChallengeUrl(url)
+        if ((antiBotHost || antiBotPath) && !matchesCustomRules(host, config.customBlockRules)) {
+            recordActivity(pageHost, host, ActivityDecision.BYPASS, ActivitySource.WHITELIST)
+            return false
+        }
+
         val engine = currentEngine()
         val thirdParty = pageHost?.let { FilterRuleEngine.isThirdParty(host, it) }
         if (engine.ruleCount > 0) {
@@ -407,7 +416,7 @@ class AdblockDnsController(
             }
         }
 
-        if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode)) {
+        if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode, pageHost)) {
             recordActivity(pageHost, host, ActivityDecision.BLOCKED, ActivitySource.BUILT_IN)
             return true
         }
@@ -464,6 +473,17 @@ class AdblockDnsController(
         storage.saveBlockedCount(next)
         _state.update { it.copy(blockedCount = next) }
     }
+
+    /** Sumber keputusan blokir terakhir untuk host tertentu (untuk halaman blokir). */
+    fun lastBlockSource(host: String): ActivitySource? {
+        val normalized = normalizeHost(host)
+        return activityLog.all()
+            .firstOrNull { it.requestHost == normalized && it.decision == ActivityDecision.BLOCKED }
+            ?.source
+    }
+
+    /** Selector kosmetik dari aturan filter list (## / #@#) untuk halaman. */
+    fun cosmeticSelectors(pageHost: String?): List<String> = currentEngine().hiddenSelectors(pageHost)
 
     suspend fun resolveHost(host: String): DohLookup? {
         val config = _state.value.config

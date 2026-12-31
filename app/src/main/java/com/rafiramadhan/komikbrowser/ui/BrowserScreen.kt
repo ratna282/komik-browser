@@ -113,7 +113,10 @@ import com.rafiramadhan.komikbrowser.adblock.FetchOutcome
 import com.rafiramadhan.komikbrowser.adblock.InterceptedRequest
 import com.rafiramadhan.komikbrowser.adblock.AdblockSurrogates
 import com.rafiramadhan.komikbrowser.adblock.AdblockScripts
+import com.rafiramadhan.komikbrowser.adblock.AntiBotBypassHosts
 import com.rafiramadhan.komikbrowser.adblock.InternalDnsFetchClient
+import com.rafiramadhan.komikbrowser.adblock.SurrogatePayload
+import com.rafiramadhan.komikbrowser.adblock.parseContentTypeHeader
 import okhttp3.MediaType
 import com.rafiramadhan.komikbrowser.browser.BackAction
 import com.rafiramadhan.komikbrowser.browser.BackActionResolver
@@ -206,6 +209,7 @@ fun BrowserScreen(
     var showPageTranslator by rememberSaveable { mutableStateOf(false) }
     var translatorCollapsed by rememberSaveable { mutableStateOf(false) }
     val forcedReloadTabs = remember { mutableSetOf<String>() }
+    val redirectAllowedOnce = remember { mutableSetOf<String>() }
     val spaJobs = remember { mutableMapOf<String, kotlinx.coroutines.Job>() }
     var lastNavTabId by remember { mutableStateOf<String?>(null) }
     var lastNavUrl by remember { mutableStateOf<String?>(null) }
@@ -862,7 +866,9 @@ fun BrowserScreen(
                 isUserGesture: Boolean,
                 resultMsg: Message,
             ): Boolean {
-                if (!PopupPolicy.shouldOpenWindow(isUserGesture)) return false
+                val popupGuard = adblock?.state?.value?.config?.popupGuardEnabled ?: false
+                if (popupGuard && !isUserGesture) return false
+                if (popupGuard && !PopupPolicy.shouldOpenWindow(isUserGesture)) return false
                 val opener = controller.tabs.value.tabs.firstOrNull { it.id == tabId } ?: return false
                 val childId = controller.openTab(isPrivate = opener.isPrivate, openerTabId = opener.id)
                 val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
@@ -897,22 +903,77 @@ fun BrowserScreen(
             }
         }
         view.webViewClient = object : WebViewClient() {
-            private fun handle(v: WebView, url: String): Boolean {
+            private fun hostOfUrl(url: String): String? = runCatching { Uri.parse(url).host }.getOrNull()
+
+            private fun showBlockedPage(v: WebView, url: String) {
+                val host = hostOfUrl(url).orEmpty()
+                val source = adblock?.lastBlockSource(host)?.name ?: "CUSTOM"
+                val html = AdblockSurrogates().blockPageHtml(host, url, source)
+                v.stopLoading()
+                v.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+            }
+
+            private fun handle(v: WebView, url: String, hasGesture: Boolean = true): Boolean {
+                // Aksi dari halaman blokir internal.
+                if (url.startsWith("komik-allow://")) {
+                    val uri = Uri.parse(url)
+                    val host = uri.getQueryParameter("host").orEmpty()
+                    val target = uri.getQueryParameter("url").orEmpty()
+                    if (host.isNotBlank()) adblock?.setSiteWhitelisted(host, true)
+                    val destination = target.ifBlank { "https://$host/" }
+                    requestedUrls[tabId] = destination
+                    controller.navigate(tabId, destination)
+                    return true
+                }
+                if (url.startsWith("komik-back://")) {
+                    if (v.canGoBack()) v.goBack() else v.loadUrl("about:blank")
+                    return true
+                }
                 if (BrowserLinks.isExternalScheme(url)) return openExternal(url)
                 if (WebViewPolicy.isAllowedNavigation(url)) {
-                    if (adblock != null && adblock.isRequestBlocked(url)) {
-                        showMessage("Situs diblokir oleh pengaturan adblock.")
-                        return true
-                    }
-                    // Inject cosmetic CSS hiding if enabled
-                    if (adblock != null && adblock.state.value.config.cosmeticHidingEnabled) {
-                        val scripts = AdblockScripts(adblock.state.value.config.cosmeticHidingEnabled)
-                        val css = scripts.cosmeticCssString(hostOf(url))
-                        if (css.isNotEmpty()) {
-                            // Inject CSS via document.head
-                            injectCosmeticCss(v, css)
+                    val controllerForAdblock = adblock
+                    if (controllerForAdblock != null) {
+                        // Popup/redirect guard: redirect lintas domain tanpa gesture pengguna.
+                        if (controllerForAdblock.state.value.config.popupGuardEnabled && !hasGesture) {
+                            val newHost = hostOfUrl(url)
+                            val currentHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
+                            val guard = AdblockScripts(true)
+                            val suspicious = newHost != null && guard.isSuspiciousRedirect(
+                                originalUrl = currentHost?.let { "https://$it/" } ?: "",
+                                newUrl = url,
+                                originalHost = currentHost,
+                                newHost = newHost,
+                                hasUserGesture = false,
+                            )
+                            if (suspicious &&
+                                !AntiBotBypassHosts.isAuthOrCaptchaHost(newHost!!) &&
+                                !controllerForAdblock.isWhitelisted(newHost) &&
+                                !(currentHost != null && controllerForAdblock.isWhitelisted(currentHost))
+                            ) {
+                                val hostState = snackbarHostState
+                                if (hostState != null) {
+                                    scope.launch {
+                                        val result = hostState.showSnackbar(
+                                            message = "Redirect lintas domain dicegah.",
+                                            actionLabel = "Izinkan sekali",
+                                        )
+                                        if (result == SnackbarResult.ActionPerformed) {
+                                            redirectAllowedOnce += url
+                                            controller.navigate(tabId, url)
+                                        }
+                                    }
+                                } else {
+                                    showMessage("Redirect lintas domain dicegah.")
+                                }
+                                return true
+                            }
                         }
-                        return true
+                        if (redirectAllowedOnce.remove(url)) return false
+                        if (controllerForAdblock.isRequestBlocked(url)) {
+                            controllerForAdblock.onRequestBlocked()
+                            showBlockedPage(v, url)
+                            return true
+                        }
                     }
                     return false
                 }
@@ -920,70 +981,26 @@ fun BrowserScreen(
                 return true
             }
 
-            /** Memasukkan CSS kosmetik ke WebView. */
-            private fun injectCosmeticCss(v: WebView, css: String) {
-                // Eksekusi JS untuk menyematkan CSS ke head
-                val js = "var style = document.createElement('style'); style.textContent = '$css'; document.head.appendChild(style);"
-                v.loadUrl("javascript:$js")
-            }
-
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val adblockController = adblock ?: return null
                 val host = request.url?.host ?: return null
                 val pageHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
-                val isMainFrame = host.equals(pageHost, ignoreCase = true)
+                val isMainFrame = request.isForMainFrame
                 val surrogate = AdblockSurrogates()
                 val requestUrl = request.url?.toString() ?: return null
-                val lowerUrl = requestUrl.lowercase()
-                // Determine content type from URL
-                val contentType = if (lowerUrl.contains(".js") || lowerUrl.contains("/javascript") || lowerUrl.contains("text/javascript")) "text/javascript"
-                    else if (lowerUrl.contains(".css") || lowerUrl.contains("/css")) "text/css"
-                    else if (lowerUrl.contains(".gif") || lowerUrl.contains("tracker") || lowerUrl.contains("pixel") || lowerUrl.contains("image/gif")) "image/gif"
-                    else if (lowerUrl.contains(".png")) "image/png"
-                    else if (lowerUrl.contains(".jpg") || lowerUrl.contains(".jpeg")) "image/jpeg"
-                    else "text/plain"
-                if (!isMainFrame && adblockController.isRequestBlocked(requestUrl, pageHost)) {
+                val cosmeticEnabled = adblockController.state.value.config.cosmeticHidingEnabled
+
+                if (adblockController.isRequestBlocked(requestUrl, if (isMainFrame) null else pageHost)) {
                     adblockController.onRequestBlocked()
-                    val surrogateBody = surrogate.surrogateResponse(
-                        contentType,
-                        requestUrl,
-                        adblockController.state.value.config.cosmeticHidingEnabled
-                    )
-                    return WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        200,
-                        "OK",
-                        emptyMap(),
-                        ByteArrayInputStream(surrogateBody),
-                    )
+                    if (isMainFrame) {
+                        val source = adblockController.lastBlockSource(host)?.name ?: "CUSTOM"
+                        return surrogate.blockPagePayload(host, requestUrl, source).toWebResourceResponse()
+                    }
+                    return surrogate.surrogatePayload(null, requestUrl, cosmeticEnabled).toWebResourceResponse()
                 }
-                if (isMainFrame && adblockController.isRequestBlocked(requestUrl)) {
-                    val surrogateBody = surrogate.surrogateResponse(
-                        contentType,
-                        requestUrl,
-                        adblockController.state.value.config.cosmeticHidingEnabled
-                    )
-                    return WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        200,
-                        "OK",
-                        emptyMap(),
-                        ByteArrayInputStream(surrogateBody),
-                    )
-                }
-                val urlString = request.url.toString()
-                if (!isMainFrame && adblockController.awaitFirstLoadBlock(urlString, pageHost, request.method)) {
+                if (!isMainFrame && adblockController.awaitFirstLoadBlock(requestUrl, pageHost, request.method)) {
                     adblockController.onRequestBlocked()
-                    return WebResourceResponse(
-                        "text/plain",
-                        "utf-8",
-                        200,
-                        "OK",
-                        emptyMap(),
-                        ByteArrayInputStream(surrogate.surrogateResponse(contentType, urlString, adblockController.state.value.config.cosmeticHidingEnabled)),
-                    )
+                    return surrogate.surrogatePayload(null, requestUrl, cosmeticEnabled).toWebResourceResponse()
                 }
                 val fetcher = internalDnsFetcher ?: return null
                 if (!adblockController.state.value.config.internalDnsEnabled) return null
@@ -991,16 +1008,17 @@ fun BrowserScreen(
                 if (adblockController.validateDohUrl(dohUrl) != null) return null
                 val headers = (request.requestHeaders ?: emptyMap()).toMutableMap()
                 if (headers.keys.none { it.equals("Cookie", ignoreCase = true) }) {
-                    runCatching { CookieManager.getInstance().getCookie(urlString) }
+                    runCatching { CookieManager.getInstance().getCookie(requestUrl) }
                         .getOrNull()?.takeIf { it.isNotBlank() }?.let { headers["Cookie"] = it }
                 }
                 val outcome = runBlocking {
                     withTimeoutOrNull(INTERNAL_DNS_TIMEOUT_MS) {
                         fetcher.fetch(
                             InterceptedRequest(
-                                url = urlString,
+                                url = requestUrl,
                                 method = request.method ?: "GET",
                                 headers = headers,
+                                isForMainFrame = isMainFrame,
                             ),
                             dohUrl,
                         )
@@ -1018,16 +1036,9 @@ fun BrowserScreen(
                     is FetchOutcome.Response -> {
                         val contentType = outcome.headers.entries
                             .firstOrNull { it.key.equals("Content-Type", ignoreCase = true) }?.value
-                        val mime = contentType?.substringBefore(';')?.trim()
-                        val encoding = contentType
-                            ?.split(';')
-                            ?.firstOrNull { it.trim().lowercase().startsWith("charset=") }
-                            ?.substringAfter('=')
-                            ?.trim()
-                            ?.trim('"')
-                            ?.takeIf { it.isNotEmpty() }
+                        val (mime, encoding) = parseContentTypeHeader(contentType)
                         WebResourceResponse(
-                            mime ?: "application/octet-stream",
+                            mime,
                             encoding,
                             outcome.statusCode,
                             httpReasonPhrase(outcome.statusCode),
@@ -1038,10 +1049,39 @@ fun BrowserScreen(
                 }
             }
 
-            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean = handle(v, url)
+            override fun shouldOverrideUrlLoading(v: WebView, url: String): Boolean = handle(v, url, hasGesture = true)
 
-            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean =
-                handle(v, request.url.toString())
+            override fun shouldOverrideUrlLoading(v: WebView, request: WebResourceRequest): Boolean {
+                val url = request.url.toString()
+                if (!request.isForMainFrame) {
+                    val ctrl = adblock ?: return handle(v, url, hasGesture = true)
+                    val pageHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
+                    if (ctrl.isRequestBlocked(url, pageHost)) {
+                        ctrl.onRequestBlocked()
+                        return true
+                    }
+                    return false
+                }
+                return handle(v, url, hasGesture = request.hasGesture())
+            }
+
+            private fun injectCosmeticForPage(v: WebView, url: String) {
+                val ctrl = adblock ?: return
+                val config = ctrl.state.value.config
+                if (!config.cosmeticHidingEnabled) return
+                if (url.startsWith("about:") || url.startsWith("komik-")) return
+                val host = hostOfUrl(url)
+                if (host.isNullOrBlank()) return
+                val scripts = AdblockScripts(true)
+                val parts = mutableListOf<String>()
+                scripts.cosmeticCssString(host).takeIf { it.isNotBlank() }?.let { parts += it }
+                val engineSelectors = AdblockScripts.sanitizeSelectors(ctrl.cosmeticSelectors(host))
+                if (engineSelectors.isNotEmpty()) {
+                    parts += engineSelectors.joinToString("\n") { "$it { display: none !important; }" }
+                }
+                if (parts.isEmpty()) return
+                v.evaluateJavascript(scripts.cosmeticInjectionScript(parts.joinToString("\n")), null)
+            }
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 requestedUrls[tabId] = url
@@ -1050,6 +1090,7 @@ fun BrowserScreen(
 
             override fun onPageFinished(v: WebView, url: String) {
                 requestedUrls[tabId] = url
+                injectCosmeticForPage(v, url)
                 val kind = if (forcedReloadTabs.remove(tabId)) PageLoadKind.RELOAD else PageLoadKind.NAVIGATION
                 autoCollectForTab(tabId, url, v, kind)
                 controller.onPageFinished(tabId, url, v.title)
@@ -1816,6 +1857,16 @@ internal fun httpReasonPhrase(statusCode: Int): String = when (statusCode) {
     500 -> "Internal Server Error"
     else -> ""
 }
+
+private fun SurrogatePayload.toWebResourceResponse(): WebResourceResponse =
+    WebResourceResponse(
+        mimeType,
+        encoding,
+        statusCode,
+        reasonPhrase,
+        emptyMap(),
+        ByteArrayInputStream(body),
+    )
 
 internal fun isMainFrameSslError(errorUrl: String?, pageUrl: String?): Boolean {
     val errorHost = errorUrl?.let { runCatching { java.net.URI(it).host }.getOrNull() } ?: return false

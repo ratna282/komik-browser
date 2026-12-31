@@ -51,6 +51,21 @@ class FilterRuleEngineTest {
         assertFalse(engine.isBlocked("https://first.example.com/x", pageHost = "komik.test"))
     }
 
+    @Test fun substringRulesRespectThirdPartyOptionAndMinimumSafeLength() {
+        val engine = FilterRuleEngine.parse(
+            listOf(
+                "/promo-spesial.js\$third-party",
+                "/ad/",
+                "abc",
+            ),
+        )
+        assertTrue(engine.isBlocked("https://cdn.example/promo-spesial.js", pageHost = "komik.test"))
+        assertFalse(engine.isBlocked("https://cdn.example/promo-spesial.js", pageHost = "cdn.example"))
+        // Aturan substring sangat pendek (di bawah batas aman) diabaikan.
+        val shortEngine = FilterRuleEngine.parse(listOf("/ad/", "abc"))
+        assertFalse(shortEngine.isBlocked("https://komik.test/load/page.js", pageHost = "komik.test"))
+    }
+
     @Test fun exceptionsOverrideBlockedRules() {
         val engine = FilterRuleEngine.parse(
             listOf("||ads.example^", "||cdn.example^"),

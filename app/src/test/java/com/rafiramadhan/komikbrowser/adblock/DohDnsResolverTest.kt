@@ -134,7 +134,7 @@ class DohDnsResolverTest {
         assertEquals(2, server.requestCount)
     }
 
-    @Test fun nxdomainZeroAddressAndEmptyAnswersAreBlocked() = runBlocking {
+    @Test fun nxdomainAndSinkholeAnswersAreBlocked() = runBlocking {
         val resolver = resolver()
         server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setBody("""{"Status":3}"""))
@@ -157,10 +157,33 @@ class DohDnsResolverTest {
             ),
         )
         assertTrue(resolver.lookup(url(), "z6.test").blocked)
+    }
 
+    @Test fun noErrorWithoutAddressesIsNotTreatedAsBlocked() = runBlocking {
+        val resolver = resolver()
+        // JSON: NOERROR tanpa Answer (mis. hanya CNAME atau tipe A tidak tersedia)
         server.enqueue(MockResponse().setResponseCode(404))
         server.enqueue(MockResponse().setBody("""{"Status":0}"""))
-        assertTrue(resolver.lookup(url(), "kosong.test").blocked)
+        val emptyJson = resolver.lookup(url(), "kosong.test")
+        assertFalse(emptyJson.blocked)
+        assertTrue(emptyJson.addresses.isEmpty())
+
+        // JSON: hanya CNAME, tidak ada A/AAAA
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(
+            MockResponse().setBody(
+                """{"Status":0,"Answer":[{"name":"alias.test.","type":5,"TTL":60,"data":"target.test."}]}""",
+            ),
+        )
+        val cnameOnly = resolver.lookup(url(), "alias.test")
+        assertFalse(cnameOnly.blocked)
+        assertTrue(cnameOnly.addresses.isEmpty())
+
+        // Wire: NOERROR tanpa jawaban A/AAAA
+        server.enqueue(wireOk("kosongwire.test", null))
+        val emptyWire = resolver.lookup(url(), "kosongwire.test")
+        assertFalse(emptyWire.blocked)
+        assertTrue(emptyWire.addresses.isEmpty())
     }
 
     @Test fun httpErrorInvalidJsonAndMissingCacheAreHandled() = runBlocking {

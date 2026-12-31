@@ -41,6 +41,7 @@ import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.TranslationCache
 import com.rafiramadhan.komikbrowser.translator.TranslationSessionManager
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
+import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -100,6 +101,14 @@ class AppViewModel(
         httpClient = httpClient,
         strictModeProvider = { dnsAdblockController.state.value.config.strictMode },
         proxyActiveProvider = { proxySettings.enabled },
+        cookieSink = { url, cookie ->
+            if (appContext != null) {
+                runCatching {
+                    CookieManager.getInstance().setCookie(url, cookie)
+                    CookieManager.getInstance().flush()
+                }
+            }
+        },
     )
     val pageImageLoader = PageImageLoader(
         httpClient = httpClient,

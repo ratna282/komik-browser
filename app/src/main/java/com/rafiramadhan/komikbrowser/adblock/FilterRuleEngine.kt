@@ -13,13 +13,13 @@ class FilterRuleEngine private constructor(
     private val blockDomainsFirstParty: Set<String>,
     private val blockPaths: List<PathRule>,
     private val blockWildcards: List<WildcardRule>,
-    private val blockSubstrings: List<String>,
+    private val blockSubstrings: List<SubstringRule>,
     private val allowDomainsAny: Set<String>,
     private val allowDomainsThirdParty: Set<String>,
     private val allowDomainsFirstParty: Set<String>,
     private val allowPaths: List<PathRule>,
     private val allowWildcards: List<WildcardRule>,
-    private val allowSubstrings: List<String>,
+    private val allowSubstrings: List<SubstringRule>,
     private val cosmeticHideGlobal: Set<String>,
     private val cosmeticHideRules: List<CosmeticRule>,
     private val cosmeticAllowGlobal: Set<String>,
@@ -79,7 +79,7 @@ class FilterRuleEngine private constructor(
         domainsFirstParty: Set<String>,
         paths: List<PathRule>,
         wildcards: List<WildcardRule>,
-        substrings: List<String>,
+        substrings: List<SubstringRule>,
     ): Boolean {
         if (matchesDomainSet(parsed.host, domainsAny)) return true
         if (thirdParty && matchesDomainSet(parsed.host, domainsThirdParty)) return true
@@ -96,8 +96,9 @@ class FilterRuleEngine private constructor(
         for (rule in wildcards) {
             if (constraintApplies(rule.constraint, thirdParty) && rule.regex.containsMatchIn(parsed.fullUrl)) return true
         }
-        for (needle in substrings) {
-            if (parsed.fullUrl.contains(needle)) return true
+        for (rule in substrings) {
+            if (!constraintApplies(rule.constraint, thirdParty)) continue
+            if (parsed.fullUrl.contains(rule.needle)) return true
         }
         return false
     }
@@ -143,6 +144,8 @@ class FilterRuleEngine private constructor(
 
     private data class WildcardRule(val regex: Regex, val constraint: Int)
 
+    private data class SubstringRule(val needle: String, val constraint: Int)
+
     private data class CosmeticRule(val domains: List<String>, val selector: String) {
         fun matches(host: String): Boolean =
             domains.any { domain -> host == domain || host.endsWith(".$domain") }
@@ -160,13 +163,13 @@ class FilterRuleEngine private constructor(
         private val blockDomainsFirstParty = HashSet<String>()
         private val blockPaths = ArrayList<PathRule>()
         private val blockWildcards = ArrayList<WildcardRule>()
-        private val blockSubstrings = ArrayList<String>()
+        private val blockSubstrings = ArrayList<SubstringRule>()
         private val allowDomainsAny = HashSet<String>()
         private val allowDomainsThirdParty = HashSet<String>()
         private val allowDomainsFirstParty = HashSet<String>()
         private val allowPaths = ArrayList<PathRule>()
         private val allowWildcards = ArrayList<WildcardRule>()
-        private val allowSubstrings = ArrayList<String>()
+        private val allowSubstrings = ArrayList<SubstringRule>()
         private val cosmeticHideGlobal = LinkedHashSet<String>()
         private val cosmeticHideRules = ArrayList<CosmeticRule>()
         private val cosmeticAllowGlobal = LinkedHashSet<String>()
@@ -286,8 +289,12 @@ class FilterRuleEngine private constructor(
             }
             if (hasUrlChars) {
                 val substring = cleanedLower.trimStart('|').trimEnd('^', '|')
-                if (substring.isNotEmpty()) {
-                    if (allow) allowSubstrings += substring else blockSubstrings += substring
+                // Aturan substring pendek (mis. "/ad") berisiko menyapu URL sah;
+                // terapkan panjang minimum aman dan hormati opsi $third-party.
+                val minLength = if (substring.contains('/')) 4 else 6
+                if (substring.length >= minLength) {
+                    val rule = SubstringRule(substring, constraint)
+                    if (allow) allowSubstrings += rule else blockSubstrings += rule
                 }
                 return
             }
