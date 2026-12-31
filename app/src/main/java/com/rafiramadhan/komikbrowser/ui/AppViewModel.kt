@@ -53,6 +53,9 @@ import okhttp3.Request
 class AppViewModel(
     val store: KeyValueStore,
     val appContext: Context? = null,
+    aiGateway: AiGateway? = null,
+    imageLoader: PageImageLoader? = null,
+    private val webViewFactory: ((Context) -> WebView)? = null,
 ) : ViewModel() {
     val settingsStore = AppSettingsStore(store)
     var settings by mutableStateOf(settingsStore.load())
@@ -86,7 +89,7 @@ class AppViewModel(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .proxySelector(proxyController.proxySelector())
         .build()
-    val aiClient: AiGateway = AiClient(httpClient)
+    val aiClient: AiGateway = aiGateway ?: AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
     val dnsCacheStore = DnsCacheStore(store)
     val dohDnsResolver = DohDnsResolver(httpClient, cacheStore = dnsCacheStore)
@@ -112,12 +115,12 @@ class AppViewModel(
             }
         },
     )
-    val pageImageLoader = PageImageLoader(
+    val pageImageLoader: PageImageLoader = imageLoader ?: PageImageLoader(
         httpClient = httpClient,
         urlBlocker = { url -> dnsAdblockController.isRequestBlocked(url) },
         hostBlocker = { host -> dnsAdblockController.isHostBlocked(host) },
     )
-    val translationSessions = TranslationSessionManager { tabId ->
+    val translationSessions = TranslationSessionManager(viewModelScope) { tabId ->
         PageTranslationController(
             scope = viewModelScope,
             settingsStore = settingsStore,
@@ -140,6 +143,9 @@ class AppViewModel(
         },
         protectedPredicate = { tabId -> translationSessions.isTranslating(tabId) },
     )
+
+    /** WebView dibuat lewat ViewModel agar pool tetap hidup lintas route UI. */
+    fun createWebView(context: Context): WebView = webViewFactory?.invoke(context) ?: WebView(context)
     fun start() {
         val saved = TabStateCodec.decode(store.getString(TABS_V2_KEY))
         if (saved.isNotEmpty()) {
@@ -188,6 +194,10 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        webViewPool.values().forEach { view ->
+            runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view) }
+            runCatching { view.destroy() }
+        }
         webViewPool.clear()
         translationSessions.closeAll()
         dnsAdblockController.close()

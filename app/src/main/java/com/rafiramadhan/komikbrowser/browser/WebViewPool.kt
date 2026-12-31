@@ -33,6 +33,8 @@ class WebViewPool<T : Any>(
 
     fun ids(): List<String> = entries.keys.toList()
 
+    fun values(): List<T> = entries.values.toList()
+
     fun clear() {
         entries.clear()
     }

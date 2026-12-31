@@ -142,6 +142,7 @@ import com.rafiramadhan.komikbrowser.browser.TxtFileException
 import com.rafiramadhan.komikbrowser.browser.TxtFileReader
 import com.rafiramadhan.komikbrowser.browser.UrlResolver
 import com.rafiramadhan.komikbrowser.browser.WebViewPolicy
+import com.rafiramadhan.komikbrowser.browser.WebViewPool
 import com.rafiramadhan.komikbrowser.search.SearchEngines
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.translator.AutoTranslateAction
@@ -174,6 +175,8 @@ fun BrowserScreen(
     settings: BrowserSettings,
     pageTranslator: PageTranslationController,
     translationSessions: TranslationSessionManager? = null,
+    webViewPool: WebViewPool<WebView>? = null,
+    webViewFactory: (Context) -> WebView = { WebView(it) },
     snackbarHostState: SnackbarHostState? = null,
     bookmarks: List<Bookmark> = emptyList(),
     recentHistory: List<HistoryEntry> = emptyList(),
@@ -203,7 +206,10 @@ fun BrowserScreen(
     val scope = rememberCoroutineScope()
     val currentSettings by rememberUpdatedState(settings)
 
-    val webViews = remember { mutableStateMapOf<String, WebView>() }
+    // Pool dimiliki AppViewModel agar WebView tidak ikut hancur saat route UI berubah.
+    val pool = webViewPool ?: remember {
+        WebViewPool<WebView>(maxSize = MAX_LIVE_WEBVIEWS)
+    }
     val requestedUrls = remember { mutableStateMapOf<String, String>() }
     val progressMap = remember { mutableStateMapOf<String, Int>() }
     val savedStates = remember { mutableMapOf<String, Bundle>() }
@@ -257,7 +263,7 @@ fun BrowserScreen(
         }
     }
 
-    fun activeWebView(): WebView? = activeTab?.id?.let { webViews[it] }
+    fun activeWebView(): WebView? = activeTab?.id?.let { pool.get(it) }
 
     fun hostOf(url: String?): String? =
         url?.let { runCatching { Uri.parse(it).host }.getOrNull() }?.lowercase()
@@ -310,7 +316,7 @@ fun BrowserScreen(
     fun canHideChromeFor(tabId: String?): Boolean {
         val tab = state.tabs.firstOrNull { it.id == tabId } ?: return false
         if (tab.url == null && tab.content == null) return false
-        val view = tabId?.let { webViews[it] }
+        val view = tabId?.let { pool.get(it) }
         val scrollHeight = view?.let { (it.contentHeight * it.scale).toInt() } ?: 0
         val clientHeight = view?.height ?: 0
         return BrowserChromePolicy.canAutoHideChrome(
@@ -354,7 +360,7 @@ fun BrowserScreen(
     }
 
     LaunchedEffect(settings.desktopMode) {
-        webViews.values.forEach { applyDesktopSettings(it, settings.desktopMode) }
+        pool.values().forEach { applyDesktopSettings(it, settings.desktopMode) }
     }
 
     fun closePageTranslator() {
@@ -365,8 +371,8 @@ fun BrowserScreen(
 
     LaunchedEffect(state.tabs.map { it.id }) {
         val ids = state.tabs.map { it.id }.toSet()
-        (webViews.keys - ids).toList().forEach { id ->
-            webViews.remove(id)?.let { view ->
+        (pool.ids() - ids).forEach { id ->
+            pool.remove(id)?.let { view ->
                 (view.parent as? ViewGroup)?.removeView(view)
                 view.destroy()
             }
@@ -383,10 +389,11 @@ fun BrowserScreen(
     fun touchWebView(id: String) {
         recentOrder.remove(id)
         recentOrder.add(id)
+        pool.touch(id)
     }
 
     fun destroyWebView(id: String) {
-        webViews.remove(id)?.let { view ->
+        pool.remove(id)?.let { view ->
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
         }
@@ -398,13 +405,13 @@ fun BrowserScreen(
         progressMap.remove(id)
     }
 
-    fun evictWebViews(activeId: String?) {
-        while (webViews.size > MAX_LIVE_WEBVIEWS) {
+    fun evictWebViews(activeId: String?, maxAllowed: Int = MAX_LIVE_WEBVIEWS) {
+        while (pool.size > maxAllowed) {
             // WebView tab yang sedang menerjemahkan tidak boleh ditutup di tengah jalan.
             val victim = recentOrder.firstOrNull {
-                it != activeId && webViews.containsKey(it) && translationSessions?.isTranslating(it) != true
+                it != activeId && pool.contains(it) && translationSessions?.isTranslating(it) != true
             } ?: break
-            val view = webViews[victim] ?: break
+            val view = pool.get(victim) ?: break
             scrollPositions[victim]?.let { controller.setScrollY(victim, it) }
             runCatching {
                 val bundle = Bundle()
@@ -413,7 +420,7 @@ fun BrowserScreen(
             }
             requestedUrls.remove(victim)
             recentOrder.remove(victim)
-            webViews.remove(victim)
+            pool.remove(victim)
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
         }
@@ -452,7 +459,7 @@ fun BrowserScreen(
 
     fun reloadOrStopActive() {
         val tab = activeTab ?: return
-        val view = webViews[tab.id]
+        val view = pool.get(tab.id)
         if (tab.isLoading) {
             view?.stopLoading()
             controller.setLoading(tab.id, false)
@@ -586,7 +593,7 @@ fun BrowserScreen(
         val s = target.state.value
         if (s.tabPaused) return
         if (!canStartAutoTranslation(s.autoTranslate, s.isLoading, s.imageBatchRunning)) return
-        val view = webViews[tabId]
+        val view = pool.get(tabId)
         val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
         fun runImages() {
             if (s.images.isEmpty() || s.imageBatchRunning) return
@@ -875,22 +882,41 @@ fun BrowserScreen(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    // Jembatan DOM: hasil terjemahan latar diterapkan ke WebView tab-nya bila masih di pool.
+    DisposableEffect(translationSessions, pool) {
+        translationSessions?.setDomApplier { tabId, script ->
+            val view = pool.get(tabId) ?: return@setDomApplier false
+            view.evaluateJavascript(script) { }
+            true
+        }
+        onDispose {
+            translationSessions?.setDomApplier(null)
+        }
+    }
+
     DisposableEffect(Unit) {
         onDispose {
             spaJobs.values.forEach { it.cancel() }
             spaJobs.clear()
             exitFullscreen()
-            webViews.values.forEach { view ->
-                (view.parent as? ViewGroup)?.removeView(view)
-                view.destroy()
+            if (webViewPool == null) {
+                pool.values().forEach { view ->
+                    (view.parent as? ViewGroup)?.removeView(view)
+                    view.destroy()
+                }
+                pool.clear()
+            } else {
+                // Pool milik ViewModel: hanya lepaskan dari parent, JANGAN destroy/clear.
+                pool.values().forEach { view ->
+                    (view.parent as? ViewGroup)?.removeView(view)
+                }
             }
-            webViews.clear()
         }
     }
 
     fun createWebView(tabId: String, tab: BrowserTab): WebView {
         val saved = savedStates.remove(tabId)
-        val view = WebView(context)
+        val view = webViewFactory(context)
         view.settings.javaScriptEnabled = true
         view.settings.domStorageEnabled = true
         @Suppress("DEPRECATION")
@@ -1217,7 +1243,7 @@ fun BrowserScreen(
             }
 
             override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail?): Boolean {
-                webViews.remove(tabId)
+                pool.remove(tabId)
                 (v.parent as? ViewGroup)?.removeView(v)
                 runCatching { v.destroy() }
                 requestedUrls.remove(tabId)
@@ -1231,8 +1257,8 @@ fun BrowserScreen(
                     "<body style=\"font-family:sans-serif;padding:24px\"><h2>Halaman berhenti merespons</h2>" +
                     "<p>Proses tampilan untuk $where berhenti. Muat ulang untuk melanjutkan.</p>" +
                     "<a href=\"komik-reload://current\">Muat Ulang</a></body></html>"
-                val fresh = WebView(context)
-                webViews[tabId] = fresh
+                val fresh = webViewFactory(context)
+                pool.put(tabId, fresh)
                 fresh.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
                 showMessage("Halaman berhenti. Muat ulang untuk melanjutkan.")
                 return true
@@ -1660,7 +1686,7 @@ fun BrowserScreen(
                             adblock?.setSiteWhitelisted(host, true)
                             blankBannerHost = null
                             val tab = controller.tabs.value.activeTab
-                            val view = activeTab?.id?.let { webViews[it] }
+                            val view = activeTab?.id?.let { pool.get(it) }
                             if (tab?.id != null) forcedReloadTabs.add(tab.id)
                             view?.reload()
                             if (view == null && tab?.id != null && tab.url != null) {
@@ -1708,12 +1734,20 @@ fun BrowserScreen(
                 else -> key(tab.id) {
                     AndroidView(
                         factory = {
-                            val existing = webViews[tab.id]
+                            val existing = pool.get(tab.id)
                             (existing?.parent as? ViewGroup)?.removeView(existing)
-                            val view = existing ?: createWebView(tab.id, tab).also { webViews[tab.id] = it }
-                            touchWebView(tab.id)
-                            evictWebViews(tab.id)
-                            view
+                            if (existing != null) {
+                                touchWebView(tab.id)
+                                existing
+                            } else {
+                                // Sisakan satu slot sebelum menaruh WebView baru agar pool tidak
+                                // mengevict sendiri tanpa menyimpan state/scroll tab korban.
+                                evictWebViews(tab.id, MAX_LIVE_WEBVIEWS - 1)
+                                createWebView(tab.id, tab).also {
+                                    pool.put(tab.id, it)
+                                    touchWebView(tab.id)
+                                }
+                            }
                         },
                         update = { webView ->
                             touchWebView(tab.id)
@@ -1732,7 +1766,8 @@ fun BrowserScreen(
                                     webView.url != target
                                 ) {
                                     requestedUrls[tab.id] = target
-                                    webView.loadUrl(target)
+                                    // Dua argumen agar jalur muat eksplisit mudah diinstrumentasi/diuji.
+                                    webView.loadUrl(target, emptyMap())
                                 }
                             }
                         },
