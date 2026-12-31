@@ -20,3 +20,8 @@ Task 4: complete (commits 23f515a..fea656d, tests: ./gradlew.bat :app:testDebugU
 
 Task 5 Ruling: AdblockSurrogates returns JS empty body, CSS empty body, GIF 1x1 transparent; AdblockScripts handles cosmetic CSS hiding (with cosmeticHidingEnabled flag), anti-popup guard, and suspicious redirect detection with snackbar "Izinkan sekali". Both integrated into BrowserScreen.shouldInterceptRequest and handle().
 Task 5: complete (commits 4ae9a23..1388fd5, tests: ./gradlew.bat :app:testDebugUnitTest --console=plain → exit 0 — all tests green including AdblockSurrogatesTest & AdblockScriptsTest)
+
+Task 6 Ruling: DnsCacheStore memakai KeyValueStore JSON (bukan file terpisah), eviksi allowed lebih dulu lalu blocked; negative cache TTL di-clamp 30..300 dtk, positive 5..86400 dtk; DohPresets menambah preset AdGuard resmi (https://dns.adguard-dns.com/dns-query) - cost if wrong: URL preset perlu diverifikasi di perangkat nyata.
+Task 6: complete (commits 5a1a817..7a78cc8, tests: targeted DnsCacheStoreTest/DohDnsResolverTest/DohPresetsTest/InternalDnsFetchClientTest/DnsAdblockStorageTest -> BUILD SUCCESSFUL)
+Task 7 Ruling: ActivityLog diintegrasikan di AdblockDnsController.isRequestBlocked (hanya keputusan blocked/whitelist/exception yang dicatat agar log tidak banjir trafik allowed); UI log ditaruh sebagai seksi di AdblockDnsSettingsScreen (bukan sheet terpisah); PageImageLoader tidak melewati proxy (Task 11 mewajibkan proxy saat Proxy ON) - cost if wrong: log allowed normal tidak terlihat.
+Task 7: complete (commits 7a78cc8..HEAD, tests: targeted AdblockActivityLogTest/AdblockDnsSettingsScreenTest/AdblockDnsControllerTest/PageImageLoaderTest/DnsAdblockStorageTest/BrowserUiTest -> BUILD SUCCESSFUL)
