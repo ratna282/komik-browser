@@ -1,5 +1,6 @@
 package com.rafiramadhan.komikbrowser.ui
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -72,5 +73,116 @@ class TranslatorAutoGuardsTest {
         assertFalse(canStartAutoTranslation(autoTranslate = false, isLoading = false, imageBatchRunning = false))
         assertFalse(canStartAutoTranslation(autoTranslate = true, isLoading = true, imageBatchRunning = false))
         assertFalse(canStartAutoTranslation(autoTranslate = true, isLoading = false, imageBatchRunning = true))
+    }
+
+    @Test fun startupNewTabAndSpaTriggerCollectWithoutOpenPanel() {
+        val kinds = listOf(
+            com.rafiramadhan.komikbrowser.translator.PageLoadKind.STARTUP,
+            com.rafiramadhan.komikbrowser.translator.PageLoadKind.NEW_TAB,
+            com.rafiramadhan.komikbrowser.translator.PageLoadKind.NAVIGATION,
+            com.rafiramadhan.komikbrowser.translator.PageLoadKind.SPA,
+            com.rafiramadhan.komikbrowser.translator.PageLoadKind.TOGGLE_ON,
+        )
+        kinds.forEach { kind ->
+            assertEquals(
+                kind.name,
+                com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.COLLECT,
+                com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                    kind = kind,
+                    autoTranslate = true,
+                    url = "https://komik.test/ch1",
+                    restoredForCurrentLoad = false,
+                    mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.TEXT,
+                    marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(),
+                ),
+            )
+        }
+        // txt:// lokal juga dipicu.
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.COLLECT,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.NEW_TAB,
+                autoTranslate = true,
+                url = "txt://lokal/tab1",
+                restoredForCurrentLoad = false,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.TEXT,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(),
+            ),
+        )
+        // about:blank / internal tidak pernah dipicu.
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.NONE,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.NEW_TAB,
+                autoTranslate = true,
+                url = "about:blank",
+                restoredForCurrentLoad = false,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.TEXT,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(),
+            ),
+        )
+    }
+
+    @Test fun reloadForcesResetAndBfcacheWithMarkersSkips() {
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.RESET_AND_COLLECT,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.RELOAD,
+                autoTranslate = true,
+                url = "https://komik.test/ch1",
+                restoredForCurrentLoad = true,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.TEXT,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(hasText = true, hasImage = true),
+            ),
+        )
+        // Back/Forward bfcache: penanda lengkap -> tidak diulang.
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.NONE,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.BACK_FORWARD,
+                autoTranslate = true,
+                url = "https://komik.test/ch1",
+                restoredForCurrentLoad = false,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.IMAGE,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(hasText = true, hasImage = true),
+            ),
+        )
+        // Penanda hilang/tidak lengkap -> ulangi.
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.COLLECT,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.BACK_FORWARD,
+                autoTranslate = true,
+                url = "https://komik.test/ch1",
+                restoredForCurrentLoad = false,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.ALL,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(hasText = true, hasImage = false),
+            ),
+        )
+    }
+
+    @Test fun restoredRestoreHoldsOnlyCurrentLoadAndOffNeverTriggers() {
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.NONE,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.SPA,
+                autoTranslate = true,
+                url = "https://komik.test/ch1",
+                restoredForCurrentLoad = true,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.TEXT,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(),
+            ),
+        )
+        assertEquals(
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateAction.NONE,
+            com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers.action(
+                kind = com.rafiramadhan.komikbrowser.translator.PageLoadKind.STARTUP,
+                autoTranslate = false,
+                url = "https://komik.test/ch1",
+                restoredForCurrentLoad = false,
+                mode = com.rafiramadhan.komikbrowser.translator.PageTranslationMode.TEXT,
+                marker = com.rafiramadhan.komikbrowser.translator.DomMarkerState(),
+            ),
+        )
     }
 }

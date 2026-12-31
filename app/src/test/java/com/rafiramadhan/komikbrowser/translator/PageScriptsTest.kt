@@ -187,4 +187,14 @@ class PageScriptsTest {
         assertTrue(script.contains("__kbTrOverlayCleanup"))
         assertTrue(script.contains("removeChild"))
     }
+
+    @Test fun domMarkerScriptChecksBothMarkersAndParses() {
+        val script = PageScripts.domMarkerScript()
+        assertTrue(script.contains("data-kb-tr"))
+        assertTrue(script.contains("kb-tr-overlay-root"))
+        val parsed = PageScripts.parseDomMarker("\"{\\\"hasText\\\":true,\\\"hasImage\\\":false}\"")
+        assertEquals(DomMarkerState(hasText = true, hasImage = false), parsed)
+        assertEquals(DomMarkerState(), PageScripts.parseDomMarker("null"))
+        assertEquals(DomMarkerState(), PageScripts.parseDomMarker("garbage"))
+    }
 }

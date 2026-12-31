@@ -38,6 +38,22 @@ class TranslationSessionManager(
         session.controller.resumeBackground()
     }
 
+    /** Lifecycle onStop: seluruh tab dijeda, tab aktif tidak diproses di latar belakang. */
+    @Synchronized
+    fun onAppBackground() {
+        sessions.values.forEach { it.controller.pauseBackground() }
+    }
+
+    /** Lifecycle onStart: hanya tab aktif yang dilanjutkan; tab lain tetap latar belakang. */
+    @Synchronized
+    fun onAppForeground() {
+        val active = activeTabId ?: return
+        sessions[active]?.controller?.resumeBackground()
+    }
+
+    @Synchronized
+    fun isPaused(session: TabTranslationSession): Boolean = session.tabId != activeTabId
+
     @Synchronized
     fun onTabClosed(tabId: String) {
         val removed = sessions.remove(tabId) ?: return

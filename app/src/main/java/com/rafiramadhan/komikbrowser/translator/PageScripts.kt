@@ -509,6 +509,30 @@ object PageScripts {
         }
     }
 
+    /** Cek penanda DOM hasil terjemahan untuk bfcache/navigasi ulang (tanpa mengubah halaman). */
+    fun domMarkerScript(): String = """
+(function(){
+  try {
+    var text = document.querySelectorAll('[data-kb-tr]').length > 0;
+    var overlay = !!document.getElementById('kb-tr-overlay-root');
+    return JSON.stringify({hasText: text, hasImage: overlay});
+  } catch (e) { return JSON.stringify({hasText: false, hasImage: false}); }
+})()
+""".trimIndent()
+
+    fun parseDomMarker(raw: String?): DomMarkerState {
+        val decoded = decode(raw) ?: return DomMarkerState()
+        return try {
+            val obj = JSONObject(decoded)
+            DomMarkerState(
+                hasText = obj.optBoolean("hasText", false),
+                hasImage = obj.optBoolean("hasImage", false),
+            )
+        } catch (e: Exception) {
+            DomMarkerState()
+        }
+    }
+
     private fun decode(raw: String?): String? {
         val value = raw?.trim() ?: return null
         if (value.isEmpty() || value == "null") return null

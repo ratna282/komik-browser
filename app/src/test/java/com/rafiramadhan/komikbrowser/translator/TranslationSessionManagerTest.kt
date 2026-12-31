@@ -120,6 +120,19 @@ class TranslationSessionManagerTest {
         assertTrue(a.controller.state.value.autoTranslate == b.controller.state.value.autoTranslate)
     }
 
+    @Test fun lifecyclePausesBackgroundAndResumesActiveOnly() = runTest {
+        val manager = TranslationSessionManager { newController() }
+        val a = manager.sessionFor("tab-a")
+        val b = manager.sessionFor("tab-b")
+        manager.onTabActivated("tab-a")
+        assertFalse(manager.isPaused(a))
+        assertTrue(manager.isPaused(b))
+        manager.onAppBackground()
+        manager.onAppForeground()
+        assertFalse(manager.isPaused(a))
+        assertTrue(manager.isPaused(b))
+    }
+
     @Test fun closeAllClearsSessions() = runTest {
         val manager = TranslationSessionManager { newController() }
         manager.sessionFor("x")
