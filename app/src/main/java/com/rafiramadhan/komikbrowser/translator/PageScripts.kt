@@ -672,7 +672,8 @@ object PageScripts {
                         .put("top", block.rect.top.toDouble())
                         .put("right", block.rect.right.toDouble())
                         .put("bottom", block.rect.bottom.toDouble())
-                        .put("text", block.translated),
+                        .put("text", block.translated)
+                        .put("darkBubble", block.darkBubble),
                 )
             }
             items.put(JSONObject().put("src", overlay.src).put("index", overlay.index).put("key", overlay.key).put("blocks", blocks))
@@ -702,8 +703,24 @@ object PageScripts {
                 root.style.zIndex = '2147483000';
                 root.style.overflow = 'hidden';
                 if (document.body) document.body.appendChild(root);
+                var MIN_FONT_PX = 9;
+                var MAX_FONT_PX = 28;
+                function fitFontSize(div, height) {
+                  var size = Math.max(MIN_FONT_PX, Math.min(MAX_FONT_PX, height * 0.42));
+                  div.style.fontSize = size + 'px';
+                  var guard = 0;
+                  while (div.scrollHeight > height + 1 && size > MIN_FONT_PX && guard < 16) {
+                    size = Math.max(MIN_FONT_PX, size - 1);
+                    div.style.fontSize = size + 'px';
+                    guard++;
+                  }
+                  return size;
+                }
                 function render() {
                   root.innerHTML = '';
+                  var vv = window.visualViewport;
+                  var offX = vv ? vv.offsetLeft : 0;
+                  var offY = vv ? vv.offsetTop : 0;
                   var imgs = document.querySelectorAll('img[data-kb-img-key], img[data-kb-img], [data-kb-img-key]');
                   for (var k = 0; k < items.length; k++) {
                     var item = items[k];
@@ -721,8 +738,8 @@ object PageScripts {
                       var viewportTop = rect.top + (window.scrollY ? 0 : 0);
                       for (var b = 0; b < item.blocks.length; b++) {
                         var block = item.blocks[b];
-                        var left = rect.left + (block.left / 1000) * rect.width;
-                        var top = rect.top + (block.top / 1000) * rect.height;
+                        var left = rect.left + offX + (block.left / 1000) * rect.width;
+                        var top = rect.top + offY + (block.top / 1000) * rect.height;
                         var width = ((block.right - block.left) / 1000) * rect.width;
                         var height = ((block.bottom - block.top) / 1000) * rect.height;
                         if (width <= 1 || height <= 1) continue;
@@ -733,9 +750,10 @@ object PageScripts {
                         div.style.top = top + 'px';
                         div.style.width = width + 'px';
                         div.style.height = height + 'px';
-                        div.style.background = 'rgba(255,255,255,0.92)';
-                        div.style.color = '#111111';
-                        div.style.fontSize = Math.max(10, height * 0.42) + 'px';
+                        var darkBubble = !!block.darkBubble;
+                        div.style.background = darkBubble ? 'rgba(17,17,17,0.92)' : 'rgba(255,255,255,0.92)';
+                        div.style.color = darkBubble ? '#f5f5f5' : '#111111';
+                        div.style.fontWeight = darkBubble ? '600' : '500';
                         div.style.lineHeight = '1.1';
                         div.style.overflow = 'hidden';
                         div.style.display = 'flex';
@@ -746,6 +764,7 @@ object PageScripts {
                         div.style.boxSizing = 'border-box';
                         div.textContent = block.text;
                         root.appendChild(div);
+                        fitFontSize(div, height);
                       }
                     }
                   }
@@ -760,6 +779,11 @@ object PageScripts {
                 }
                 window.addEventListener('scroll', schedule, true);
                 window.addEventListener('resize', schedule);
+                var vv = window.visualViewport;
+                if (vv) {
+                  vv.addEventListener('resize', schedule);
+                  vv.addEventListener('scroll', schedule);
+                }
                 var observer = null;
                 if (window.ResizeObserver) {
                   observer = new ResizeObserver(schedule);
@@ -768,6 +792,10 @@ object PageScripts {
                 window.__kbTrOverlayCleanup = function() {
                   window.removeEventListener('scroll', schedule, true);
                   window.removeEventListener('resize', schedule);
+                  if (vv) {
+                    vv.removeEventListener('resize', schedule);
+                    vv.removeEventListener('scroll', schedule);
+                  }
                   if (observer) observer.disconnect();
                 };
                 return true;

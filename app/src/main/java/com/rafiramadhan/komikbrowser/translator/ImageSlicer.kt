@@ -80,6 +80,25 @@ object ImageSlicer {
         return variance < BLANK_VARIANCE
     }
 
+    /** Rata-rata luminance rendah -> area gelap; overlay memakai balon gelap (kontras adaptif). */
+    fun isDark(bitmap: Bitmap): Boolean {
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0) return false
+        var sum = 0.0
+        var n = 0
+        for (row in 0 until 8) {
+            val y = ((row + 0.5) * h / 8).toInt().coerceIn(0, h - 1)
+            for (col in 0 until 8) {
+                val x = ((col + 0.5) * w / 8).toInt().coerceIn(0, w - 1)
+                val pixel = bitmap.getPixel(x, y)
+                sum += 0.299 * Color.red(pixel) + 0.587 * Color.green(pixel) + 0.114 * Color.blue(pixel)
+                n++
+            }
+        }
+        return n > 0 && (sum / n) < 96.0
+    }
+
     fun isTall(width: Int, height: Int): Boolean {
         if (width <= 0 || height <= 0) return false
         return height > 2 * width || height > TALL_HEIGHT
@@ -132,6 +151,7 @@ object ImageSlicer {
                 rect = BlockRect(left, top, right, bottom),
                 original = block.original,
                 translated = block.translated,
+                darkBubble = block.darkBubble,
             )
             if (target.any { overlapRatio(it.rect, candidate.rect) >= 0.5f }) return@forEach
             target += candidate

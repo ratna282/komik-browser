@@ -621,4 +621,54 @@ class PageImageBatchTest {
     @Test fun imageTimeoutConstantIsPerSliceRange() {
         assertTrue(PageTranslationController.IMAGE_TIMEOUT_MS in 15_000L..20_000L)
     }
+
+    @Test fun retryFailedImagesProcessesOnlyPreviouslyFailedItems() = runTest {
+        var failFirst = true
+        var calls = 0
+        val controller = newController(imageBytes(), detector = ImageTextDetector { _, _, _, _, _ ->
+            calls++
+            if (failFirst && calls == 1) throw AiException("HTTP 500: sementara")
+            ImageTextResult(true, blocksFor("retry"))
+        })
+        controller.onImages(listOf(image(0), image(1)))
+        controller.translateAllImages()
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.imageProgressFailed)
+        assertEquals(1, controller.state.value.imageProgressDone - 1)
+
+        failFirst = false
+        calls = 0
+        controller.retryFailedImages()
+        advanceUntilIdle()
+        val state = controller.state.value
+        assertEquals(1, calls)
+        assertTrue(state.imageItems.all { it.status == ImageItemStatus.DONE })
+        assertEquals(0, state.imageProgressFailed)
+        assertEquals(1, state.imageProgressDone)
+    }
+
+    @Test fun darkSlicesProduceDarkBubbleBlocksForAdaptiveContrast() = runTest {
+        val dark = imageBytes().let { bytes ->
+            val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            val out = ByteArrayOutputStream()
+            android.graphics.Bitmap.createBitmap(200, 200, android.graphics.Bitmap.Config.ARGB_8888).also { target ->
+                val canvas = android.graphics.Canvas(target)
+                canvas.drawColor(Color.BLACK)
+                val paint = Paint().apply { color = Color.DKGRAY }
+                for (x in 0 until 200 step 20) canvas.drawRect(x.toFloat(), 0f, (x + 10).toFloat(), 200f, paint)
+                target.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+            }
+            out.toByteArray()
+        }
+        val controller = newController(dark, detector = ImageTextDetector { _, _, _, _, _ ->
+            ImageTextResult(true, blocksFor("dark").map { it.copy(darkBubble = false) })
+        })
+        controller.onImages(listOf(image(0)))
+        controller.translateAllImages()
+        advanceUntilIdle()
+        val item = controller.state.value.imageItems.single()
+        assertEquals(ImageItemStatus.DONE, item.status)
+        assertTrue(item.blocks.isNotEmpty())
+        assertTrue(item.blocks.all { it.darkBubble })
+    }
 }

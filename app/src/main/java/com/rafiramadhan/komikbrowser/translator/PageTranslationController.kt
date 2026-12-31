@@ -44,12 +44,55 @@ class PageTranslationController(
     private val sessionRequests = AtomicInteger(0)
     private val sessionCacheHits = AtomicInteger(0)
 
+    init {
+        _state.update { it.copy(cacheEntryCount = cache?.entryCount() ?: 0) }
+    }
+
     private fun syncSessionCounters() {
         _state.update {
             it.copy(
                 sessionRequests = sessionRequests.get(),
                 sessionCacheHits = sessionCacheHits.get(),
+                cacheEntryCount = cache?.entryCount() ?: 0,
             )
+        }
+    }
+
+    /** Hapus seluruh cache terjemahan (teks + gambar). */
+    fun clearCache() {
+        cache?.clearCache()
+        _state.update { it.copy(cacheEntryCount = cache?.entryCount() ?: 0) }
+    }
+
+    /** Intip gambar asli tanpa menghapus hasil terjemahan. */
+    fun togglePeekOriginal() {
+        _state.update { it.copy(peekOriginal = !it.peekOriginal) }
+    }
+
+    fun setPeekOriginal(on: Boolean) {
+        _state.update { it.copy(peekOriginal = on) }
+    }
+
+    /** Jeda dengan sengaja di tab ini: batalkan proses berjalan dan blokir auto-translate. */
+    fun setTabPaused(paused: Boolean) {
+        if (paused) {
+            invalidatePending()
+            _state.update { state ->
+                state.copy(
+                    tabPaused = true,
+                    isLoading = false,
+                    imageBatchRunning = false,
+                    imageItems = state.imageItems.map { item ->
+                        if (item.status == ImageItemStatus.TRANSLATING) {
+                            item.copy(status = ImageItemStatus.PENDING)
+                        } else {
+                            item
+                        }
+                    },
+                )
+            }
+        } else {
+            _state.update { it.copy(tabPaused = false) }
         }
     }
 
@@ -77,7 +120,14 @@ class PageTranslationController(
             includeUiAttributes = settings.includeUiAttributes,
             translateTitle = settings.translateTitle,
             skipLikelyNonComic = settings.skipLikelyNonComic,
+            aiConfigured = settings.ai.apiKey.isNotBlank() && settings.ai.model.isNotBlank() && settings.ai.baseUrl.isNotBlank(),
+            nonVisionModel = isNonVisionModel(settings.ai.model),
         )
+    }
+
+    private fun isNonVisionModel(model: String): Boolean {
+        val m = model.trim().lowercase()
+        return m.contains("non-vision") || m.contains("nonvision") || m.contains("text-only") || m.contains("text only")
     }
 
     fun setIncludeUiAttributes(enabled: Boolean) {
@@ -218,7 +268,7 @@ class PageTranslationController(
         _state.update { it.copy(readerZoom = clamped) }
     }
 
-    fun translateText() {
+    fun translateText(bypassCache: Boolean = false) {
         invalidateText()
         val blocks = _state.value.textBlocks
         if (blocks.isEmpty()) {
@@ -230,7 +280,7 @@ class PageTranslationController(
         val cached = linkedMapOf<Int, String>()
         val missing = mutableListOf<Int>()
         blocks.forEachIndexed { index, block ->
-            val hit = cache?.let { it.getText(textKeyFor(it, block, ai)) }
+            val hit = if (bypassCache) null else cache?.let { it.getText(textKeyFor(it, block, ai)) }
             if (!hit.isNullOrBlank()) {
                 cached[index] = hit
                 sessionCacheHits.incrementAndGet()
@@ -306,6 +356,7 @@ class PageTranslationController(
                                 progressChunk = chunkIndex + 1,
                             )
                         }
+                        syncSessionCounters()
                     }
                 }
                 if (version != textVersion) return@launch
@@ -409,6 +460,7 @@ class PageTranslationController(
                 imageProgressTotal = 0,
                 imageProgressDone = 0,
                 imageProgressFailed = 0,
+                peekOriginal = false,
                 restoredForCurrentLoad = state.autoTranslate,
                 imageItems = state.imageItems.map { item ->
                     item.copy(status = ImageItemStatus.PENDING, blocks = emptyList(), error = null)
@@ -480,13 +532,30 @@ class PageTranslationController(
         referer: String? = null,
         userAgent: String? = null,
         cookie: String? = null,
-    ) = startImageBatch(onlyVisible = true, referer = referer, userAgent = userAgent, cookie = cookie)
+        bypassCache: Boolean = false,
+    ) = startImageBatch(onlyVisible = true, referer = referer, userAgent = userAgent, cookie = cookie, bypassCache = bypassCache)
 
     fun translateAllImages(
         referer: String? = null,
         userAgent: String? = null,
         cookie: String? = null,
-    ) = startImageBatch(onlyVisible = false, referer = referer, userAgent = userAgent, cookie = cookie)
+        bypassCache: Boolean = false,
+    ) = startImageBatch(onlyVisible = false, referer = referer, userAgent = userAgent, cookie = cookie, bypassCache = bypassCache)
+
+    /** "Ulangi Gagal": hanya gambar berstatus ERROR yang diproses ulang. */
+    fun retryFailedImages(
+        referer: String? = null,
+        userAgent: String? = null,
+        cookie: String? = null,
+        bypassCache: Boolean = false,
+    ) = startImageBatch(
+        onlyVisible = false,
+        referer = referer,
+        userAgent = userAgent,
+        cookie = cookie,
+        onlyFailed = true,
+        bypassCache = bypassCache,
+    )
 
     fun cancelImageBatch() {
         invalidateImage()
@@ -509,6 +578,8 @@ class PageTranslationController(
         referer: String?,
         userAgent: String?,
         cookie: String?,
+        onlyFailed: Boolean = false,
+        bypassCache: Boolean = false,
     ) {
         invalidateImage()
         val current = _state.value
@@ -516,7 +587,12 @@ class PageTranslationController(
         val targets = current.images.indices
             .filter { index ->
                 val image = current.images[index]
-                (!onlyVisible || image.visible) && !(current.skipLikelyNonComic && image.likelyNonComic)
+                val statusOk = if (onlyFailed) {
+                    current.imageItems.firstOrNull { it.index == index }?.status == ImageItemStatus.ERROR
+                } else {
+                    true
+                }
+                statusOk && (!onlyVisible || image.visible) && !(current.skipLikelyNonComic && image.likelyNonComic)
             }
             .sortedWith(compareByDescending<Int> { current.images[it].visible })
         if (targets.isEmpty()) {
@@ -590,7 +666,7 @@ class PageTranslationController(
                                                 errorCode = null,
                                             )
                                         }
-                                        val processed = processImage(version, index, image, referer, userAgent, cookie)
+                                        val processed = processImage(version, index, image, referer, userAgent, cookie, bypassCache)
                                         if (version != imageVersion) {
                                             gate.cancel()
                                             return null
@@ -694,12 +770,13 @@ class PageTranslationController(
         referer: String?,
         userAgent: String?,
         cookie: String?,
+        bypassCache: Boolean = false,
     ): PageImageItem {
         return try {
             val ai = settingsStore.load().ai
             val loaded = imageLoader.load(image.src, referer, userAgent, cookie)
             val fullKey = cache?.let { imageKeyFor(it, loaded.bytes, ai) }
-            val cachedFull = if (cache != null && fullKey != null) cache.getImage(fullKey) else null
+            val cachedFull = if (!bypassCache && cache != null && fullKey != null) cache.getImage(fullKey) else null
             if (cachedFull != null) {
                 sessionCacheHits.incrementAndGet()
                 return if (cachedFull.isEmpty()) {
@@ -755,9 +832,10 @@ class PageTranslationController(
                         if (ImageSlicer.isBlank(cropped)) {
                             return@forEach
                         }
+                        val darkArea = ImageSlicer.isDark(cropped)
                         val sliceBytes = compressJpeg(cropped)
                         val sliceKey = cache?.let { imageKeyFor(it, sliceBytes, ai) }
-                        val cachedSlice = if (cache != null && sliceKey != null) cache.getImage(sliceKey) else null
+                        val cachedSlice = if (!bypassCache && cache != null && sliceKey != null) cache.getImage(sliceKey) else null
                         val blocks = if (cachedSlice != null) {
                             sessionCacheHits.incrementAndGet()
                             cachedSlice
@@ -774,19 +852,16 @@ class PageTranslationController(
                         if (blocks.isNotEmpty()) {
                             val fx = slice.width.toFloat() / cropped.width.coerceAtLeast(1).toFloat()
                             val fy = slice.height.toFloat() / cropped.height.coerceAtLeast(1).toFloat()
-                            val scaledBlocks = if (fx != 1f || fy != 1f) {
-                                blocks.map { block ->
-                                    block.copy(
-                                        rect = BlockRect(
-                                            block.rect.left * fx,
-                                            block.rect.top * fy,
-                                            block.rect.right * fx,
-                                            block.rect.bottom * fy,
-                                        ),
-                                    )
-                                }
-                            } else {
-                                blocks
+                            val scaledBlocks = blocks.map { block ->
+                                block.copy(
+                                    rect = BlockRect(
+                                        block.rect.left * fx,
+                                        block.rect.top * fy,
+                                        block.rect.right * fx,
+                                        block.rect.bottom * fy,
+                                    ),
+                                    darkBubble = darkArea,
+                                )
                             }
                             ImageSlicer.mergeInto(merged, scaledBlocks, slice, fullWidth, fullHeight)
                         }

@@ -695,4 +695,57 @@ class PageTranslationControllerTest {
         assertNull(translated[40])
         assertFalse(state.isLoading)
     }
+
+    @Test fun translateAgainBypassesCacheAndRefreshesStoredValue() = runTest {
+        settingsStore.save(BrowserSettings(ai = AiSettings(targetLanguage = "id", styleInstruction = "")))
+        val cache = TranslationCache()
+        val key = cache.textKey("Halo", "id", "", "plan", TranslationCache.PROMPT_VERSION)
+        cache.putText(key, "Lama")
+        gateway.pageResult = listOf("Baru")
+        val controller = newController(cache)
+        controller.onTextBlocks(listOf("Halo"))
+
+        controller.translateText(bypassCache = true)
+        advanceUntilIdle()
+
+        assertEquals(1, gateway.pageCalls.size)
+        assertEquals("Baru", controller.state.value.translations!!.single().translated)
+        assertEquals("Baru", cache.getText(key))
+    }
+
+    @Test fun clearCacheEmptiesEntriesAndPeekKeepsTranslations() = runTest {
+        val cache = TranslationCache()
+        gateway.pageResult = listOf("Hello")
+        val controller = newController(cache)
+        controller.onTextBlocks(listOf("Halo"))
+        controller.translateText()
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.cacheEntryCount)
+
+        controller.togglePeekOriginal()
+        assertTrue(controller.state.value.peekOriginal)
+        assertEquals("Hello", controller.state.value.translations!!.single().translated)
+
+        controller.clearCache()
+        assertEquals(0, cache.entryCount())
+        assertEquals(0, controller.state.value.cacheEntryCount)
+        assertEquals("Hello", controller.state.value.translations!!.single().translated)
+    }
+
+    @Test fun pausingTabCancelsRunningWorkAndStoresFlag() = runTest {
+        gateway.pageGate = CompletableDeferred()
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        controller.translateText()
+        runCurrent()
+        assertTrue(controller.state.value.isLoading)
+
+        controller.setTabPaused(true)
+        advanceUntilIdle()
+        val state = controller.state.value
+        assertTrue(state.tabPaused)
+        assertFalse(state.isLoading)
+        controller.setTabPaused(false)
+        assertFalse(controller.state.value.tabPaused)
+    }
 }

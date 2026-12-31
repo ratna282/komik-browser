@@ -200,6 +200,16 @@ class PageScriptsTest {
         assertTrue(script.contains("Hello"))
         assertTrue(script.contains("position = 'fixed'"))
         assertTrue(script.contains("data-kb-img") || script.contains("document.images"))
+        assertTrue(script.contains("visualViewport"))
+        assertTrue(script.contains("vv.addEventListener('resize', schedule)"))
+        assertTrue(script.contains("vv.addEventListener('scroll', schedule)"))
+        assertTrue(script.contains("vv.removeEventListener('resize', schedule)"))
+        assertTrue(script.contains("requestAnimationFrame"))
+        assertTrue(script.contains("fitFontSize"))
+        assertTrue(script.contains("MIN_FONT_PX"))
+        assertTrue(script.contains("MAX_FONT_PX"))
+        assertTrue(script.contains("darkBubble"))
+        assertTrue(script.contains("rgba(17,17,17,0.92)"))
     }
 
     @Test fun collectTextScriptPagingSkipsMarkedAndExpandsSelector() {

@@ -437,6 +437,7 @@ fun BrowserScreen(
 
     fun startTranslationOn(target: PageTranslationController, tabId: String, url: String) {
         val s = target.state.value
+        if (s.tabPaused) return
         if (!canStartAutoTranslation(s.autoTranslate, s.isLoading, s.imageBatchRunning)) return
         val view = webViews[tabId]
         val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
@@ -465,6 +466,7 @@ fun BrowserScreen(
             if (!tabStillValid(tabId, url)) return@evaluateJavascript
             val marker = PageScripts.parseDomMarker(raw)
             val state = target.state.value
+            if (state.tabPaused) return@evaluateJavascript
             val action = forceAction ?: AutoTranslateTriggers.action(
                 kind = kind,
                 autoTranslate = state.autoTranslate,
@@ -557,6 +559,7 @@ fun BrowserScreen(
 
     fun maybeStartAutoTranslation() {
         val state = translator.state.value
+        if (state.tabPaused) return
         if (!canStartAutoTranslation(state.autoTranslate, state.isLoading, state.imageBatchRunning)) return
         translatorCollapsed = true
         startTranslationForCurrentMode()
@@ -659,13 +662,20 @@ fun BrowserScreen(
         }
     }
 
-    val doneImageItems = pageState.imageItems.filter { it.status == ImageItemStatus.DONE }
-    LaunchedEffect(pageState.imageItems, activeTab?.id) {
+    LaunchedEffect(pageState.imageItems, pageState.peekOriginal, activeTab?.id) {
         if (!canApplyTranslationsOnTab(activeTab?.id, activeSession?.tabId)) return@LaunchedEffect
-        val overlays = doneImageItems.map { item ->
-            PageImageOverlay(item.image.src, item.blocks, item.index, item.image.key)
+        val view = activeWebView() ?: return@LaunchedEffect
+        if (pageState.peekOriginal) {
+            // Intip gambar asli: sembunyikan overlay tanpa menghapus hasil terjemahan.
+            view.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
+            return@LaunchedEffect
         }
-        activeWebView()?.evaluateJavascript(PageScripts.applyImageOverlayScript(overlays)) { }
+        // Debounce singkat: dua worker yang selesai berdekatan cukup memicu satu render overlay.
+        kotlinx.coroutines.delay(24)
+        val overlays = translator.state.value.imageItems
+            .filter { it.status == ImageItemStatus.DONE }
+            .map { item -> PageImageOverlay(item.image.src, item.blocks, item.index, item.image.key) }
+        view.evaluateJavascript(PageScripts.applyImageOverlayScript(overlays)) { }
     }
 
     // Observer dinamis: gambar lazy / masuk viewport saat visibleOnly diantrekan bertahap (throttle ~1,2 dtk).
@@ -1351,6 +1361,51 @@ fun BrowserScreen(
                     },
                     onCancelImageBatch = { translator.cancelImageBatch() },
                     onToggleVisibleOnly = { translator.setVisibleOnly(it) },
+                    onRetryFailed = {
+                        val s = translator.state.value
+                        val view = activeWebView()
+                        val cookie = runCatching {
+                            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
+                        }.getOrNull()
+                        if (s.mode != PageTranslationMode.IMAGE && s.textBlocks.isNotEmpty() && !s.isLoading) {
+                            translator.translateText()
+                        }
+                        if (s.mode != PageTranslationMode.TEXT && s.imageProgressFailed > 0 && !s.imageBatchRunning) {
+                            translator.retryFailedImages(
+                                referer = activeTab?.url,
+                                userAgent = view?.settings?.userAgentString,
+                                cookie = cookie,
+                            )
+                        }
+                    },
+                    onTranslateAgain = {
+                        val s = translator.state.value
+                        val view = activeWebView()
+                        val cookie = runCatching {
+                            CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
+                        }.getOrNull()
+                        if (s.mode != PageTranslationMode.IMAGE && s.textBlocks.isNotEmpty()) {
+                            translator.translateText(bypassCache = true)
+                        }
+                        if (s.mode != PageTranslationMode.TEXT && s.images.isNotEmpty()) {
+                            if (s.visibleOnly) {
+                                translator.translateVisibleImages(
+                                    referer = activeTab?.url,
+                                    userAgent = view?.settings?.userAgentString,
+                                    cookie = cookie,
+                                    bypassCache = true,
+                                )
+                            } else {
+                                translator.translateAllImages(
+                                    referer = activeTab?.url,
+                                    userAgent = view?.settings?.userAgentString,
+                                    cookie = cookie,
+                                    bypassCache = true,
+                                )
+                            }
+                        }
+                    },
+                    onTogglePeekOriginal = { translator.togglePeekOriginal() },
                     collapsed = translatorCollapsed,
                     onToggleCollapsed = { translatorCollapsed = it },
                     modifier = Modifier.align(Alignment.BottomCenter),

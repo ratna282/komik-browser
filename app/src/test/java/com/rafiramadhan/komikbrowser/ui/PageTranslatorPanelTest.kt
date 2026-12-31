@@ -7,6 +7,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
@@ -383,9 +384,156 @@ class PageTranslatorPanelTest {
         assertTrue(expanded)
     }
 
+    @Test fun autoOnKeepsModeAndVisibleOnlyActiveWithLabelAndMismatchHint() {
+        val controller = newController()
+        controller.onImages(listOf(PageImage("https://s.test/a.png", 800, 1200)))
+        controller.setAutoTranslate(true)
+        showPanel(controller)
+        compose.waitForIdle()
+
+        compose.onNodeWithText("Otomatis aktif: semua halaman (Mode: Teks)").assertExists()
+        compose.onNodeWithTag("page-translator-mode-hint").assertExists()
+        compose.onNodeWithTag("page-translator-mode-image").performClick()
+        compose.waitForIdle()
+        assertEquals(PageTranslationMode.IMAGE, controller.state.value.mode)
+        compose.onNodeWithText("Otomatis aktif: semua halaman (Mode: Gambar)").assertExists()
+        compose.onNodeWithTag("page-translator-image-visible-toggle").performClick()
+        compose.waitForIdle()
+        assertEquals(false, controller.state.value.visibleOnly)
+        compose.onNodeWithTag("page-translator-switch-all").performClick()
+        compose.waitForIdle()
+        assertEquals(PageTranslationMode.ALL, controller.state.value.mode)
+        compose.onNodeWithTag("page-translator-mode-hint").assertDoesNotExist()
+    }
+
+    @Test fun miniBarShowsCombinedProgressThrottleAndRetryFailed() {
+        var calls = 0
+        val throttled = PageTranslationController(
+            scope = scope,
+            settingsStore = AppSettingsStore(InMemoryKeyValueStore()),
+            gateway = gateway,
+            imageLoader = loader,
+            detector = { _, _, _, _, _ ->
+                calls++
+                if (calls == 1) throw AiException("HTTP 429: too many requests", "HTTP_429")
+                ImageTextResult(true, listOf(TranslationBlock(BlockRect(0f, 0f, 100f, 100f), "Halo", "Hello")))
+            },
+        )
+        throttled.setMode(PageTranslationMode.IMAGE)
+        throttled.onImages((0 until 3).map { PageImage("https://s.test/$it.png", 800, 1200) })
+        throttled.translateAllImages()
+        compose.waitForIdle()
+        assertEquals(true, throttled.state.value.isThrottledToSingle)
+        assertEquals(1, throttled.state.value.imageProgressFailed)
+
+        showPanel(throttled, collapsed = true)
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-progress-summary").assertExists()
+        compose.onNodeWithText("Limit API, melambat 1x").assertExists()
+        compose.onNodeWithTag("page-translator-retry-failed").assertExists()
+        compose.onNodeWithTag("page-translator-peek").assertExists()
+    }
+
+    @Test fun expandedPanelShowsParallelCacheTogglesAndStats() {
+        val controller = newController()
+        controller.setMode(PageTranslationMode.IMAGE)
+        controller.onImages(listOf(PageImage("https://s.test/a.png", 800, 1200)))
+        assertEquals(2, controller.state.value.imageConcurrency)
+        var retranslated = false
+        compose.setContent {
+            KomikBrowserTheme {
+                PageTranslatorPanel(
+                    controller = controller,
+                    onClose = {},
+                    onRestore = { controller.restore() },
+                    onModeChange = { controller.setMode(it) },
+                    onTranslateAgain = { retranslated = true },
+                )
+            }
+        }
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-parallel-1").performClick()
+        compose.waitForIdle()
+        assertEquals(1, controller.state.value.imageConcurrency)
+        compose.onNodeWithTag("page-translator-parallel-2").performClick()
+        compose.waitForIdle()
+        assertEquals(2, controller.state.value.imageConcurrency)
+
+        compose.onNodeWithTag("page-translator-retranslate").performClick()
+        compose.waitForIdle()
+        assertTrue(retranslated)
+
+        compose.onNodeWithTag("page-translator-clear-cache").assertExists()
+        compose.onNodeWithTag("page-translator-skip-noncomic").performScrollTo().performClick()
+        compose.onNodeWithTag("page-translator-include-attrs").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(false, controller.state.value.skipLikelyNonComic)
+        assertEquals(true, controller.state.value.includeUiAttributes)
+
+        compose.onNodeWithTag("page-translator-pause-tab").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(true, controller.state.value.tabPaused)
+        compose.onNodeWithTag("page-translator-session-stats").assertExists()
+    }
+
+    @Test fun aiBannerShowsForMissingSettingsAndNonVisionModelName() {
+        val missing = newController()
+        showPanel(missing)
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-ai-banner").assertExists()
+
+        val configured = PageTranslationController(
+            scope,
+            AppSettingsStore(InMemoryKeyValueStore()).also {
+                it.save(
+                    com.rafiramadhan.komikbrowser.settings.BrowserSettings(
+                        ai = AiSettings(apiKey = "k", model = "text-only-model"),
+                    ),
+                )
+            },
+            gateway,
+            loader,
+        )
+        // Panel membaca aiConfigured/nonVisionModel dari initialState controller.
+        assertEquals(true, configured.state.value.nonVisionModel)
+        assertEquals(true, configured.state.value.aiConfigured)
+        assertEquals(false, missing.state.value.aiConfigured)
+    }
+
+    @Test fun peekOriginalKeepsResultsAndMiniBarActionsPresent() {
+        val controller = newController()
+        controller.setMode(PageTranslationMode.IMAGE)
+        controller.onImages(listOf(PageImage("https://s.test/a.png", 800, 1200)))
+        gateway.imageResult = listOf(TranslationBlock(BlockRect(0f, 0f, 100f, 100f), "Halo", "Hello"))
+        controller.translateAllImages()
+        compose.waitForIdle()
+        assertEquals(ImageItemStatus.DONE, controller.state.value.imageItems.single().status)
+
+        showPanel(controller)
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-peek").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(controller.state.value.peekOriginal)
+        assertEquals(ImageItemStatus.DONE, controller.state.value.imageItems.single().status)
+        assertEquals(1, controller.state.value.imageItems.single().blocks.size)
+        compose.onNodeWithTag("page-translator-peek").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(false, controller.state.value.peekOriginal)
+    }
+
     private companion object {
         fun pngBytes(): ByteArray {
-            val bitmap = Bitmap.createBitmap(20, 20, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(40, 40, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bitmap)
+            canvas.drawColor(android.graphics.Color.WHITE)
+            val paint = android.graphics.Paint().apply { color = android.graphics.Color.BLACK }
+            for (x in 0 until 40 step 10) {
+                for (y in 0 until 40 step 20) {
+                    canvas.drawRect(x.toFloat(), y.toFloat(), (x + 5).toFloat(), (y + 5).toFloat(), paint)
+                    canvas.drawRect((x + 5).toFloat(), (y + 10).toFloat(), (x + 10).toFloat(), (y + 15).toFloat(), paint)
+                }
+            }
             val out = ByteArrayOutputStream()
             bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
             return out.toByteArray()

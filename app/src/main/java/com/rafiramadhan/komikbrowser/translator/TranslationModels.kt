@@ -6,7 +6,13 @@ enum class TranslationMode { TEXT, IMAGE }
 
 data class BlockRect(val left: Float, val top: Float, val right: Float, val bottom: Float)
 
-data class TranslationBlock(val rect: BlockRect, val original: String, val translated: String)
+data class TranslationBlock(
+    val rect: BlockRect,
+    val original: String,
+    val translated: String,
+    /** Balon berada di area gelap: overlay memakai latar gelap + teks terang. */
+    val darkBubble: Boolean = false,
+)
 
 data class PickedImage(val bytes: ByteArray, val mimeType: String, val width: Int, val height: Int)
 
@@ -107,6 +113,11 @@ data class PageTranslationState(
     val sessionRequests: Int = 0,
     val sessionCacheHits: Int = 0,
     val textWarnings: Int = 0,
+    val peekOriginal: Boolean = false,
+    val tabPaused: Boolean = false,
+    val cacheEntryCount: Int = 0,
+    val aiConfigured: Boolean = true,
+    val nonVisionModel: Boolean = false,
 )
 
 data class TranslatorUiState(
