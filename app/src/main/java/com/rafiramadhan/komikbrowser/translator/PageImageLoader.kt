@@ -9,6 +9,7 @@ import java.io.IOException
 
 open class PageImageLoader(
     private val httpClient: OkHttpClient,
+    private val urlBlocker: (String) -> Boolean = { false },
     private val hostBlocker: (String) -> Boolean = { false },
 ) {
     open suspend fun load(
@@ -20,8 +21,8 @@ open class PageImageLoader(
         if (!url.startsWith("http://") && !url.startsWith("https://")) {
             throw AiException(ERROR_MESSAGE)
         }
-        if (hostBlocker(hostOf(url))) {
-            throw AiException(BLOCKED_MESSAGE)
+        if (hostBlocker(hostOf(url)) || urlBlocker(url)) {
+            throw AiException(BLOCKED_MESSAGE, BLOCKED_ADBLOCK_CODE)
         }
         fun buildRequest(withReferer: String?): Request {
             return try {
@@ -83,6 +84,7 @@ open class PageImageLoader(
         const val MAX_BYTES = 15 * 1024 * 1024
         const val ERROR_MESSAGE = "Gagal mengunduh gambar halaman."
         const val BLOCKED_MESSAGE = "Gambar diblokir oleh pengaturan adblock."
+        const val BLOCKED_ADBLOCK_CODE = "BLOCKED_ADBLOCK"
         val HOTLINK_RETRY_CODES = setOf(401, 403, 404)
     }
 }

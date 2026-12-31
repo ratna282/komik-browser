@@ -139,6 +139,8 @@ fun BrowserScreen(
     onToggleBookmark: (String, String) -> Unit = { _, _ -> },
     adblock: AdblockDnsController? = null,
     internalDnsFetcher: InternalDnsFetchClient? = null,
+    onOpenAdblockDns: () -> Unit = {},
+    onOpenProxy: () -> Unit = {},
 ) {
     val state by controller.tabs.collectAsState()
     val pageState by pageTranslator.state.collectAsState()
@@ -962,6 +964,38 @@ fun BrowserScreen(
                         hostOf(activeTab?.url)?.let { host -> adblock?.toggleSiteWhitelist(host) }
                     },
                     modifier = Modifier.testTag("menu-toggle-adblock"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Adblock: ${adblockState.blockedCount} diblokir") },
+                    onClick = { menuOpen = false; onOpenAdblockDns() },
+                    modifier = Modifier.testTag("menu-adblock-status"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Jeda situs ini") },
+                    onClick = {
+                        menuOpen = false
+                        val controller = adblock
+                        val host = hostOf(activeTab?.url)
+                        if (controller != null && host != null && !controller.isWhitelisted(host)) {
+                            controller.toggleSiteWhitelist(host)
+                        }
+                    },
+                    modifier = Modifier.testTag("menu-adblock-pause-site"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Log Blokir") },
+                    onClick = { menuOpen = false; onOpenAdblockDns() },
+                    modifier = Modifier.testTag("menu-adblock-log"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Pengaturan Adblock & DNS") },
+                    onClick = { menuOpen = false; onOpenAdblockDns() },
+                    modifier = Modifier.testTag("menu-adblock-settings"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Pengaturan Proxy") },
+                    onClick = { menuOpen = false; onOpenProxy() },
+                    modifier = Modifier.testTag("menu-proxy-settings"),
                 )
                 DropdownMenuItem(
                     text = { Text(if (settings.desktopMode) "Matikan situs desktop" else "Situs desktop") },

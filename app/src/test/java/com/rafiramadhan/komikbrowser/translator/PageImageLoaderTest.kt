@@ -127,7 +127,14 @@ class PageImageLoaderTest {
             runBlocking { blocked.load("https://iklan.test/banner.png", null, null, null) }
         }.exceptionOrNull()
         assertEquals("Gambar diblokir oleh pengaturan adblock.", error?.message)
+        assertEquals(PageImageLoader.BLOCKED_ADBLOCK_CODE, (error as AiException).code)
         assertEquals(0, server.requestCount)
+
+        val urlBlocked = PageImageLoader(OkHttpClient(), urlBlocker = { url -> url.contains("banner") })
+        val urlError = runCatching {
+            runBlocking { urlBlocked.load("https://cdn.test/banner.png", null, null, null) }
+        }.exceptionOrNull()
+        assertEquals(PageImageLoader.BLOCKED_ADBLOCK_CODE, (urlError as AiException).code)
     }
 
     @Test fun retriesWithoutRefererOn403AndReturnsImage() {

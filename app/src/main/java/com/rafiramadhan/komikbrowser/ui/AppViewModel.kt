@@ -123,10 +123,24 @@ class AppViewModel(
         }
     }
 
+    var filterUpdateMessage by mutableStateOf<String?>(null)
+        private set
+
     suspend fun updateFilterLists(): FilterUpdateReport {
         val report = filterListUpdater.update(dnsAdblockController.state.value.config.filterUrls)
         dnsAdblockController.refreshFilterEngine()
         return report
+    }
+
+    fun refreshFilters() {
+        viewModelScope.launch {
+            val report = updateFilterLists()
+            filterUpdateMessage = if (report.allOk) {
+                "Filter diperbarui (${report.results.size} sumber)."
+            } else {
+                "Sebagian filter gagal diperbarui."
+            }
+        }
     }
 
     fun updateSettings(next: BrowserSettings) {

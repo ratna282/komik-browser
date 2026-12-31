@@ -10,7 +10,7 @@ data class TranslationBlock(val rect: BlockRect, val original: String, val trans
 
 data class PickedImage(val bytes: ByteArray, val mimeType: String, val width: Int, val height: Int)
 
-class AiException(message: String) : Exception(message)
+class AiException(message: String, val code: String? = null) : Exception(message)
 
 interface AiGateway {
     suspend fun listModels(baseUrl: String, apiKey: String): List<String>

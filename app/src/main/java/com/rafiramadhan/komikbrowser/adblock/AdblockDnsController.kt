@@ -42,6 +42,35 @@ class AdblockDnsController(
         ),
     )
     val state: StateFlow<AdblockDnsState> = _state.asStateFlow()
+    val activityLog = AdblockActivityLog()
+    private val _logVersion = MutableStateFlow(0)
+    val logVersion: StateFlow<Int> = _logVersion.asStateFlow()
+
+    fun clearActivityLog() {
+        activityLog.clear()
+        _logVersion.value += 1
+    }
+
+    fun recordActivity(
+        pageHost: String?,
+        requestHost: String,
+        decision: ActivityDecision,
+        source: ActivitySource,
+    ) {
+        activityLog.record(pageHost, requestHost, decision, source)
+        _logVersion.value += 1
+    }
+
+    fun setSiteWhitelisted(host: String, whitelisted: Boolean) {
+        val normalized = normalizeHost(host)
+        if (normalized.isEmpty()) return
+        val current = storage.whitelist().toMutableList()
+        val present = current.any { normalized == it || normalized.endsWith(".$it") }
+        if (whitelisted && !present) current.add(normalized)
+        if (!whitelisted && present) current.removeAll { normalized == it || normalized.endsWith(".$it") }
+        storage.saveWhitelist(current)
+        _state.update { it.copy(whitelist = current) }
+    }
 
     private val pendingHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val failedHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -353,24 +382,65 @@ class AdblockDnsController(
         val host = runCatching { URI(url.trim()).host }.getOrNull()?.let(::normalizeHost) ?: return false
         if (host.isEmpty()) return false
         if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "::") return false
-        if (isWhitelisted(host)) return false
-        if (pageHost != null && isWhitelisted(pageHost)) return false
+        if (isWhitelisted(host) || (pageHost != null && isWhitelisted(pageHost))) {
+            recordActivity(pageHost, host, ActivityDecision.ALLOWED, ActivitySource.WHITELIST)
+            return false
+        }
         if (isBypassedHost(host)) return false
 
+        val config = _state.value.config
         val engine = currentEngine()
         val thirdParty = pageHost?.let { FilterRuleEngine.isThirdParty(host, it) }
         if (engine.ruleCount > 0) {
-            if (engine.isException(url, pageHost, thirdParty)) return false
-            if (engine.isBlocked(url, pageHost, thirdParty)) return true
+            if (engine.isException(url, pageHost, thirdParty)) {
+                recordActivity(pageHost, host, ActivityDecision.ALLOWED, ActivitySource.FILTER_LIST)
+                return false
+            }
+            if (engine.isBlocked(url, pageHost, thirdParty)) {
+                val source = if (matchesCustomRules(host, config.customBlockRules)) {
+                    ActivitySource.CUSTOM
+                } else {
+                    ActivitySource.FILTER_LIST
+                }
+                recordActivity(pageHost, host, ActivityDecision.BLOCKED, source)
+                return true
+            }
         }
 
-        val config = _state.value.config
-        if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode)) return true
+        if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode)) {
+            recordActivity(pageHost, host, ActivityDecision.BLOCKED, ActivitySource.BUILT_IN)
+            return true
+        }
         if (!config.enabled) return false
-        cachedLookupFn(host)?.let { return it.blocked }
-        if (config.strictMode && host in failedHosts) return true
+        cachedLookupFn(host)?.let {
+            recordActivity(
+                pageHost,
+                host,
+                if (it.blocked) ActivityDecision.BLOCKED else ActivityDecision.ALLOWED,
+                ActivitySource.DNS,
+            )
+            return it.blocked
+        }
+        if (config.strictMode && host in failedHosts) {
+            recordActivity(pageHost, host, ActivityDecision.BLOCKED, ActivitySource.DNS)
+            return true
+        }
         warmHost(host)
         return false
+    }
+
+    private fun matchesCustomRules(host: String, rules: String): Boolean {
+        if (rules.isBlank()) return false
+        return rules.lineSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("!") && !it.startsWith("#") }
+            .any { line ->
+                val cleaned = line.removePrefix("||").removePrefix("|").removePrefix("@@")
+                    .substringBefore('^').substringBefore('$').substringBefore('/')
+                    .trim('*', '.')
+                    .lowercase()
+                cleaned.isNotEmpty() && (host == cleaned || host.endsWith(".$cleaned") || host.contains(cleaned))
+            }
     }
 
     private fun warmHost(normalizedHost: String) {

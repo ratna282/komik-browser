@@ -67,9 +67,9 @@ class AdblockDnsSettingsScreenTest {
 
         assertTrue(storage.loadConfig().enabled)
         assertEquals("https://dns.test/q", storage.loadConfig().dohUrl)
-        compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
-        compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
-        compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()
+        compose.onNodeWithTag("adblock-filters").assertExists()
+        compose.onNodeWithTag("adblock-filter-url").assertExists()
+        compose.onNodeWithTag("adblock-update-filters").assertExists()
         compose.onNodeWithText("dashboard uBlockDNS", substring = true).assertExists()
         compose.onNodeWithTag("adblock-enable-toggle").assertIsOn()
         compose.onNodeWithText("Pengaturan adblock disimpan.").assertExists()
@@ -171,16 +171,52 @@ class AdblockDnsSettingsScreenTest {
         )
     }
 
-    @Test fun filterListUiIsRemoved() {
-        launch()
-        compose.onNodeWithTag("adblock-filters").assertDoesNotExist()
-        compose.onNodeWithTag("adblock-filter-url").assertDoesNotExist()
-        compose.onNodeWithTag("adblock-update-filters").assertDoesNotExist()
+    @Test fun filterListPersistsUrlsAndCustomRules() {
+        val controller = launch()
+        compose.onNodeWithTag("adblock-filter-url").performScrollTo().performTextReplacement("https://list.test/a.txt")
+        compose.onNodeWithTag("adblock-custom-block").performScrollTo().performTextReplacement("||iklan.test^")
+        compose.onNodeWithTag("adblock-custom-allow").performScrollTo().performTextReplacement("@@||cdn.test^")
+        compose.onNodeWithTag("adblock-save-filters").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(listOf("https://list.test/a.txt"), storage.loadConfig().filterUrls)
+        assertEquals("||iklan.test^", storage.loadConfig().customBlockRules)
+        assertEquals("@@||cdn.test^", storage.loadConfig().customAllowRules)
     }
 
-    @Test fun noVpnTextOrDialogAppearsOnSettingsScreen() {
+    @Test fun newTogglesAndCacheClearWork() {
+        val controller = launch()
+        compose.onNodeWithTag("adblock-cosmetic-toggle").performScrollTo().performClick()
+        compose.onNodeWithTag("adblock-popup-toggle").performScrollTo().performClick()
+        compose.onNodeWithTag("adblock-first-load-toggle").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(storage.loadConfig().cosmeticHidingEnabled)
+        assertEquals(false, storage.loadConfig().popupGuardEnabled)
+        assertTrue(storage.loadConfig().blockFirstLoad3p)
+        compose.onNodeWithTag("adblock-clear-dns-cache").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("Cache DNS dihapus.", controller.state.value.testMessage)
+    }
+
+    @Test fun activityLogPanelShowsEntriesAndOneTapActions() {
+        val controller = launch()
+        controller.recordActivity("komik.test", "iklan.test", com.rafiramadhan.komikbrowser.adblock.ActivityDecision.BLOCKED, com.rafiramadhan.komikbrowser.adblock.ActivitySource.BUILT_IN)
+        compose.waitForIdle()
+        compose.onNodeWithTag("adblock-log-entry").performScrollTo().assertExists()
+        compose.onNodeWithTag("adblock-log-whitelist-iklan.test").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(storage.whitelist().contains("iklan.test"))
+        compose.onNodeWithTag("adblock-log-block-iklan.test").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(storage.whitelist().isEmpty())
+        compose.onNodeWithTag("adblock-log-clear").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertTrue(controller.activityLog.all().isEmpty())
+    }
+
+    @Test fun statusShowsBrowserProtectionWithoutVpnAndAdBlockTest() {
         launch()
-        compose.onNodeWithText("VPN", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Proteksi browser aktif (tanpa VPN)").assertExists()
         compose.onNodeWithText("Izin VPN", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("adblock-test-ads").performScrollTo().assertExists()
     }
 }

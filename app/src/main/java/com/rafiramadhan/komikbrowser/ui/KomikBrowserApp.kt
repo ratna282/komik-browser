@@ -153,12 +153,15 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                     )
                     AdblockDnsSettingsScreen(
                         controller = viewModel.dnsAdblockController,
-                        internalDnsEnabled = viewModel.settings.internalDnsEnabled,
+                        internalDnsEnabled = viewModel.dnsAdblockController.state.value.config.internalDnsEnabled,
                         onInternalDnsChange = { on ->
                             viewModel.updateSettings(
                                 viewModel.settings.copy(internalDnsEnabled = on),
                             )
                         },
+                        proxyActive = viewModel.proxySettings.enabled,
+                        onUpdateFilters = { viewModel.refreshFilters() },
+                        filterMessage = viewModel.filterUpdateMessage,
                     )
                 }
                 "bookmarks" -> Column(Modifier.fillMaxSize()) {
@@ -241,6 +244,8 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         onToggleBookmark = { url, title -> viewModel.toggleBookmark(url, title) },
                         adblock = viewModel.dnsAdblockController,
                         internalDnsFetcher = viewModel.internalDnsFetchClient,
+                        onOpenAdblockDns = { navigateTo("adblock-dns") },
+                        onOpenProxy = { navigateTo("proxy") },
                     )
 
                     AppSection.DOWNLOADS -> DownloadsScreen(
