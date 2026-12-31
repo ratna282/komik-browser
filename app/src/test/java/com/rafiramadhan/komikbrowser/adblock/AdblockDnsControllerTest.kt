@@ -29,12 +29,16 @@ class AdblockDnsControllerTest {
     private var cachedBlocked: String? = null
     private val lookupHosts = mutableListOf<String>()
 
-    private fun TestScope.newController(aiBaseUrl: String = "https://ai.test/v1"): AdblockDnsController =
+    private fun TestScope.newController(
+        aiBaseUrl: String = "https://ai.test/v1",
+        proxyHost: String = "",
+    ): AdblockDnsController =
         AdblockDnsController(
             scope = this,
             storage = storage,
             clockMs = { now },
             aiBaseUrlProvider = { aiBaseUrl },
+            proxyHostProvider = { proxyHost },
             lookupFn = { _, host ->
                 lookupHosts += host
                 gate?.await()
@@ -275,6 +279,72 @@ class AdblockDnsControllerTest {
         assertTrue(controller.saveAndUse("https://doh.custom-host.example/dns-query", strictMode = false))
         assertEquals("https://doh.custom-host.example/dns-query", storage.loadConfig().dohUrl)
         assertTrue(controller.state.value.config.enabled)
+    }
+
+    @Test fun requestBlockingFollowsPriorityOrderAndExceptions() = runTest {
+        storage.saveConfig(
+            AdblockConfig(
+                customBlockRules = "||custom.test^\n||ai.test^\n||proxytest^\n",
+                customAllowRules = "@@||custom.test/ok.js",
+                filterUrls = listOf("https://list.test/f.txt"),
+            ),
+        )
+        FilterListCache(store).save(FilterCacheEntry("https://list.test/f.txt", "||filter.test^"))
+        val controller = newController(proxyHost = "proxytest")
+        controller.toggleSiteWhitelist("situs.test")
+
+        assertFalse(controller.isRequestBlocked("https://custom.test/x", pageHost = "situs.test"))
+        assertFalse(controller.isRequestBlocked("https://ai.test/x", pageHost = "halaman.test"))
+        assertFalse(controller.isRequestBlocked("https://proxytest/x", pageHost = "halaman.test"))
+        assertTrue(controller.isRequestBlocked("https://custom.test/x", pageHost = "halaman.test"))
+        assertFalse(controller.isRequestBlocked("https://custom.test/ok.js", pageHost = "halaman.test"))
+        assertTrue(controller.isRequestBlocked("https://sub.filter.test/a.js", pageHost = "halaman.test"))
+        assertTrue(controller.isRequestBlocked("https://doubleclick.net/a.js", pageHost = "halaman.test"))
+        assertFalse(controller.isRequestBlocked("https://doubleclick.net/a.js", pageHost = "situs.test"))
+        assertFalse(controller.isRequestBlocked("https://example.com/a.js", pageHost = "halaman.test"))
+    }
+
+    @Test fun requestBlockingFallsBackToDnsAndWarmCache() = runTest {
+        val controller = newController()
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
+        assertFalse(controller.isRequestBlocked("https://cdn.test/a.js", pageHost = "halaman.test"))
+        advanceUntilIdle()
+        assertTrue(lookupHosts.contains("cdn.test"))
+        cachedBlocked = "cdn.test"
+        assertTrue(controller.isRequestBlocked("https://cdn.test/a.js", pageHost = "halaman.test"))
+        cacheCleanup()
+    }
+
+    @Test fun updateFilterSettingsPersistsAndAppliesCustomRules() = runTest {
+        val controller = newController()
+        assertTrue(
+            controller.updateFilterSettings(
+                filterUrls = listOf("https://list.test/f.txt"),
+                customBlockRules = "||baru.test^",
+                customAllowRules = "",
+                autoUpdateFilters = true,
+            ),
+        )
+        val config = storage.loadConfig()
+        assertEquals(listOf("https://list.test/f.txt"), config.filterUrls)
+        assertEquals("||baru.test^", config.customBlockRules)
+        assertTrue(config.autoUpdateFilters)
+        assertTrue(controller.isRequestBlocked("https://baru.test/x", pageHost = "halaman.test"))
+        assertFalse(controller.updateFilterSettings(listOf("http://bukan-https.test/f.txt"), "", "", true))
+        assertEquals(listOf("https://list.test/f.txt"), storage.loadConfig().filterUrls)
+    }
+
+    @Test fun refreshedFilterCacheIsPickUpAfterInvalidation() = runTest {
+        val controller = newController()
+        controller.updateFilterSettings(listOf("https://list.test/f.txt"), "", "", true)
+        assertFalse(controller.isRequestBlocked("https://awal.test/x", pageHost = "halaman.test"))
+        FilterListCache(store).save(FilterCacheEntry("https://list.test/f.txt", "||awal.test^"))
+        controller.refreshFilterEngine()
+        assertTrue(controller.isRequestBlocked("https://awal.test/x", pageHost = "halaman.test"))
+        FilterListCache(store).save(FilterCacheEntry("https://list.test/f.txt", "||baru.test^"))
+        assertFalse(controller.isRequestBlocked("https://baru.test/x", pageHost = "halaman.test"))
+        controller.refreshFilterEngine()
+        assertTrue(controller.isRequestBlocked("https://baru.test/x", pageHost = "halaman.test"))
     }
 
     private fun cacheCleanup() {

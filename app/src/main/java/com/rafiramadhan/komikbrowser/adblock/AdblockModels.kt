@@ -7,6 +7,11 @@ data class AdblockConfig(
     val enabled: Boolean = false,
     val strictMode: Boolean = false,
     val trackerBlockingMode: TrackerBlockingMode = TrackerBlockingMode.NORMAL,
+    val filterUrls: List<String> = emptyList(),
+    val customBlockRules: String = "",
+    val customAllowRules: String = "",
+    val autoUpdateFilters: Boolean = false,
+    val cosmeticHidingEnabled: Boolean = false,
 )
 
 data class AdblockDnsState(

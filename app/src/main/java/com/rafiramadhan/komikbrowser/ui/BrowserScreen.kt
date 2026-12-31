@@ -81,7 +81,10 @@ import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsState
 import com.rafiramadhan.komikbrowser.adblock.FetchOutcome
 import com.rafiramadhan.komikbrowser.adblock.InterceptedRequest
+import com.rafiramadhan.komikbrowser.adblock.AdblockSurrogates
+import com.rafiramadhan.komikbrowser.adblock.AdblockScripts
 import com.rafiramadhan.komikbrowser.adblock.InternalDnsFetchClient
+import okhttp3.MediaType
 import com.rafiramadhan.komikbrowser.browser.BackAction
 import com.rafiramadhan.komikbrowser.browser.BackActionResolver
 import com.rafiramadhan.komikbrowser.browser.BackInputs
@@ -652,9 +655,18 @@ fun BrowserScreen(
             private fun handle(v: WebView, url: String): Boolean {
                 if (BrowserLinks.isExternalScheme(url)) return openExternal(url)
                 if (WebViewPolicy.isAllowedNavigation(url)) {
-                    val host = hostOf(url)
-                    if (adblock != null && host != null && adblock.isHostBlocked(host)) {
+                    if (adblock != null && adblock.isRequestBlocked(url)) {
                         showMessage("Situs diblokir oleh pengaturan adblock.")
+                        return true
+                    }
+                    // Inject cosmetic CSS hiding if enabled
+                    if (adblock != null && adblock.state.value.config.cosmeticHidingEnabled) {
+                        val scripts = AdblockScripts(adblock.state.value.config.cosmeticHidingEnabled)
+                        val css = scripts.cosmeticCssString(hostOf(url))
+                        if (css.isNotEmpty()) {
+                            // Inject CSS via document.head
+                            injectCosmeticCss(v, css)
+                        }
                         return true
                     }
                     return false
@@ -663,30 +675,57 @@ fun BrowserScreen(
                 return true
             }
 
+            /** Memasukkan CSS kosmetik ke WebView. */
+            private fun injectCosmeticCss(v: WebView, css: String) {
+                // Eksekusi JS untuk menyematkan CSS ke head
+                val js = "var style = document.createElement('style'); style.textContent = '$css'; document.head.appendChild(style);"
+                v.loadUrl("javascript:$js")
+            }
+
             override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
                 val adblockController = adblock ?: return null
                 val host = request.url?.host ?: return null
                 val pageHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
                 val isMainFrame = host.equals(pageHost, ignoreCase = true)
-                if (!isMainFrame && adblockController.shouldBlockSync(host, pageHost)) {
+                val surrogate = AdblockSurrogates()
+                val requestUrl = request.url?.toString() ?: return null
+                val lowerUrl = requestUrl.lowercase()
+                // Determine content type from URL
+                val contentType = if (lowerUrl.contains(".js") || lowerUrl.contains("/javascript") || lowerUrl.contains("text/javascript")) "text/javascript"
+                    else if (lowerUrl.contains(".css") || lowerUrl.contains("/css")) "text/css"
+                    else if (lowerUrl.contains(".gif") || lowerUrl.contains("tracker") || lowerUrl.contains("pixel") || lowerUrl.contains("image/gif")) "image/gif"
+                    else if (lowerUrl.contains(".png")) "image/png"
+                    else if (lowerUrl.contains(".jpg") || lowerUrl.contains(".jpeg")) "image/jpeg"
+                    else "text/plain"
+                if (!isMainFrame && adblockController.isRequestBlocked(requestUrl, pageHost)) {
                     adblockController.onRequestBlocked()
+                    val surrogateBody = surrogate.surrogateResponse(
+                        contentType,
+                        requestUrl,
+                        adblockController.state.value.config.cosmeticHidingEnabled
+                    )
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
-                        204,
-                        "No Content",
+                        200,
+                        "OK",
                         emptyMap(),
-                        ByteArrayInputStream(ByteArray(0)),
+                        ByteArrayInputStream(surrogateBody),
                     )
                 }
-                if (isMainFrame && adblockController.isHostBlocked(host)) {
+                if (isMainFrame && adblockController.isRequestBlocked(requestUrl)) {
+                    val surrogateBody = surrogate.surrogateResponse(
+                        contentType,
+                        requestUrl,
+                        adblockController.state.value.config.cosmeticHidingEnabled
+                    )
                     return WebResourceResponse(
                         "text/plain",
                         "utf-8",
-                        204,
-                        "No Content",
+                        200,
+                        "OK",
                         emptyMap(),
-                        ByteArrayInputStream(ByteArray(0)),
+                        ByteArrayInputStream(surrogateBody),
                     )
                 }
                 val fetcher = internalDnsFetcher ?: return null

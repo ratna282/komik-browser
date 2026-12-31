@@ -10,6 +10,8 @@ import androidx.lifecycle.viewModelScope
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
 import com.rafiramadhan.komikbrowser.adblock.DohDnsResolver
+import com.rafiramadhan.komikbrowser.adblock.FilterListUpdater
+import com.rafiramadhan.komikbrowser.adblock.FilterUpdateReport
 import com.rafiramadhan.komikbrowser.adblock.InternalDnsFetchClient
 import com.rafiramadhan.komikbrowser.browser.Bookmark
 import com.rafiramadhan.komikbrowser.browser.BookmarkStore
@@ -38,6 +40,7 @@ import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.TranslationCache
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -86,7 +89,9 @@ class AppViewModel(
         storage = dnsAdblockStorage,
         resolver = dohDnsResolver,
         aiBaseUrlProvider = { settingsStore.load().ai.baseUrl },
+        proxyHostProvider = { if (proxySettings.enabled) proxySettings.host else "" },
     )
+    val filterListUpdater = FilterListUpdater(httpClient, store)
     val internalDnsFetchClient = InternalDnsFetchClient(dohDnsResolver, httpClient)
     val pageImageLoader = PageImageLoader(httpClient) { host -> dnsAdblockController.isHostBlocked(host) }
     val pageTranslatorController = PageTranslationController(
@@ -105,6 +110,16 @@ class AppViewModel(
         refreshHistory()
         refreshDownloads()
         refreshBookmarks()
+        val adblockConfig = dnsAdblockController.state.value.config
+        if (adblockConfig.autoUpdateFilters && adblockConfig.filterUrls.isNotEmpty()) {
+            viewModelScope.launch { updateFilterLists() }
+        }
+    }
+
+    suspend fun updateFilterLists(): FilterUpdateReport {
+        val report = filterListUpdater.update(dnsAdblockController.state.value.config.filterUrls)
+        dnsAdblockController.refreshFilterEngine()
+        return report
     }
 
     fun updateSettings(next: BrowserSettings) {

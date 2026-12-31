@@ -36,6 +36,48 @@ class BuiltInBlocklistTest {
         }
     }
 
+    @Test fun normalModeBlocksComicSiteAdPopupAndRedirectNetworks() {
+        for (host in listOf(
+            "propellerads.com",
+            "popads.net",
+            "popcash.net",
+            "adsterra.com",
+            "highperformanceformat.com",
+            "profitableratecpm.com",
+            "onclickads.net",
+            "clickadu.com",
+            "hilltopads.net",
+            "exoclick.com",
+            "juicyads.com",
+            "trafficjunky.net",
+            "adcash.com",
+        )) {
+            assertTrue(host, BuiltInBlocklist.isBlockedHost(host, TrackerBlockingMode.NORMAL))
+        }
+    }
+
+    @Test fun commonContentCdnAndFirstPartyHostsStaySafe() {
+        for (host in listOf(
+            "cdn.jsdelivr.net",
+            "i.imgur.com",
+            "cdn.myanimelist.net",
+            "img.komik.test",
+            "s0.mangadex.org",
+            "blogger.googleusercontent.com",
+            "cdn.cloudflare.net",
+        )) {
+            for (mode in TrackerBlockingMode.entries) {
+                assertFalse("$host mode=$mode", BuiltInBlocklist.isBlockedHost(host, mode))
+            }
+        }
+    }
+
+    @Test fun aggressiveModeDoesNotBlockFirstPartyTrackingLabel() {
+        assertFalse(BuiltInBlocklist.isBlockedHost("tracking.ekspedisi.com", TrackerBlockingMode.AGGRESSIVE))
+        assertFalse(BuiltInBlocklist.isBlockedHost("tracking.komik.test", TrackerBlockingMode.NORMAL))
+        assertTrue(BuiltInBlocklist.isBlockedHost("ads.example.com", TrackerBlockingMode.AGGRESSIVE))
+    }
+
     @Test fun isCaseInsensitiveAndTrimsTrailingDot() {
         assertTrue(BuiltInBlocklist.isBlockedHost("DoubleClick.Net.", TrackerBlockingMode.NORMAL))
         assertTrue(BuiltInBlocklist.isBlockedHost("  ADS.DOUBLECLICK.NET ", TrackerBlockingMode.AGGRESSIVE))

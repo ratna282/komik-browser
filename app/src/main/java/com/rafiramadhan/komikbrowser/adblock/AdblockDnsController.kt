@@ -9,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.URI
 
@@ -18,9 +19,12 @@ class AdblockDnsController(
     private val resolver: DohDnsResolver = DohDnsResolver(OkHttpClient()),
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
     private val aiBaseUrlProvider: () -> String = { "" },
+    private val proxyHostProvider: () -> String = { "" },
     private val lookupFn: suspend (String, String) -> DohLookup = { url, host -> resolver.lookup(url, host) },
     private val cachedLookupFn: (String) -> DohLookup? = { host -> resolver.cached(host) },
 ) {
+    private val filterCache = FilterListCache(storage.store)
+    @Volatile private var filterEngine: FilterRuleEngine? = null
     private val _state = MutableStateFlow(
         AdblockDnsState(
             config = storage.loadConfig(),
@@ -34,6 +38,47 @@ class AdblockDnsController(
     private val failedHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var testJob: Job? = null
+
+    fun refreshFilterEngine() {
+        filterEngine = null
+    }
+
+    fun updateFilterSettings(
+        filterUrls: List<String>,
+        customBlockRules: String,
+        customAllowRules: String,
+        autoUpdateFilters: Boolean,
+    ): Boolean {
+        val cleaned = filterUrls.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val invalid = cleaned.any { url ->
+            val parsed = url.toHttpUrlOrNull()
+            parsed == null || parsed.scheme != "https"
+        }
+        if (invalid) {
+            _state.update { it.copy(testMessage = "Filter list harus memakai URL HTTPS.", testOk = false) }
+            return false
+        }
+        val next = storage.loadConfig().copy(
+            filterUrls = cleaned,
+            customBlockRules = customBlockRules,
+            customAllowRules = customAllowRules,
+            autoUpdateFilters = autoUpdateFilters,
+        )
+        storage.saveConfig(next)
+        filterEngine = null
+        _state.update { it.copy(config = next, testMessage = "Pengaturan filter disimpan.", testOk = true) }
+        return true
+    }
+
+    private fun currentEngine(): FilterRuleEngine {
+        filterEngine?.let { return it }
+        val config = _state.value.config
+        val builder = FilterRuleEngine.builder()
+        builder.addFilterText(config.customBlockRules)
+        builder.addFilterText(filterCache.combinedText(config.filterUrls))
+        builder.addAllowText(config.customAllowRules)
+        return builder.build().also { filterEngine = it }
+    }
 
     fun refresh() {
         _state.value = AdblockDnsState(
@@ -188,6 +233,8 @@ class AdblockDnsController(
         if (!dohHost.isNullOrBlank() && normalized == dohHost) return true
         val aiHost = runCatching { URI(aiBaseUrlProvider().trim()).host }.getOrNull()?.lowercase()
         if (!aiHost.isNullOrBlank() && normalized == aiHost) return true
+        val proxyHost = proxyHostProvider().trim().lowercase().trimEnd('.')
+        if (proxyHost.isNotEmpty() && normalized == proxyHost) return true
         return false
     }
 
@@ -197,18 +244,30 @@ class AdblockDnsController(
         _state.update { it.copy(config = next) }
     }
 
-    fun isHostBlocked(host: String, pageHost: String? = null): Boolean {
-        val config = _state.value.config
-        val normalized = normalizeHost(host)
-        if (normalized.isEmpty()) return false
-        if (normalized == "localhost" || normalized == "127.0.0.1" || normalized == "::1") return false
+    fun isHostBlocked(host: String, pageHost: String? = null): Boolean =
+        isRequestBlocked("https://${normalizeHost(host)}/", pageHost)
+
+    fun isRequestBlocked(url: String, pageHost: String? = null, resourceHint: String? = null): Boolean {
+        val host = runCatching { URI(url.trim()).host }.getOrNull()?.let(::normalizeHost) ?: return false
+        if (host.isEmpty()) return false
+        if (host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "::") return false
+        if (isWhitelisted(host)) return false
         if (pageHost != null && isWhitelisted(pageHost)) return false
-        if (isWhitelisted(normalized) || isBypassedHost(normalized)) return false
-        if (BuiltInBlocklist.isBlockedHost(normalized, config.trackerBlockingMode)) return true
+        if (isBypassedHost(host)) return false
+
+        val engine = currentEngine()
+        val thirdParty = pageHost?.let { FilterRuleEngine.isThirdParty(host, it) }
+        if (engine.ruleCount > 0) {
+            if (engine.isException(url, pageHost, thirdParty)) return false
+            if (engine.isBlocked(url, pageHost, thirdParty)) return true
+        }
+
+        val config = _state.value.config
+        if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode)) return true
         if (!config.enabled) return false
-        cachedLookupFn(normalized)?.let { return it.blocked }
-        if (config.strictMode && normalized in failedHosts) return true
-        warmHost(normalized)
+        cachedLookupFn(host)?.let { return it.blocked }
+        if (config.strictMode && host in failedHosts) return true
+        warmHost(host)
         return false
     }
 

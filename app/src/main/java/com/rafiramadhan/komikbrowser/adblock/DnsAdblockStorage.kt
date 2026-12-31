@@ -4,7 +4,7 @@ import com.rafiramadhan.komikbrowser.settings.KeyValueStore
 import org.json.JSONArray
 import org.json.JSONObject
 
-class DnsAdblockStorage(private val store: KeyValueStore) {
+class DnsAdblockStorage(val store: KeyValueStore) {
     fun loadConfig(): AdblockConfig {
         val raw = store.getString(CONFIG_KEY) ?: return AdblockConfig()
         return runCatching {
@@ -14,8 +14,30 @@ class DnsAdblockStorage(private val store: KeyValueStore) {
                 enabled = json.optBoolean("enabled", false),
                 strictMode = json.optBoolean("strictMode", false),
                 trackerBlockingMode = trackerModeOf(json),
+                filterUrls = stringList(json.opt("filterUrls")),
+                customBlockRules = stringValue(json.opt("customBlockRules"), json.opt("filterText")),
+                customAllowRules = stringValue(json.opt("customAllowRules"), null),
+                autoUpdateFilters = json.optBoolean("autoUpdateFilters", false),
             )
         }.getOrDefault(AdblockConfig())
+    }
+
+    private fun stringList(value: Any?): List<String> {
+        val array = value as? JSONArray ?: return emptyList()
+        val result = mutableListOf<String>()
+        for (i in 0 until array.length()) {
+            val entry = array.optString(i).trim()
+            if (entry.isNotEmpty()) result += entry
+        }
+        return result
+    }
+
+    private fun stringValue(value: Any?, legacy: Any?): String = when (value) {
+        is String -> value
+        else -> when (legacy) {
+            is String -> legacy
+            else -> ""
+        }
     }
 
     fun migrateLegacyBrowserSettings(legacyDohUrl: String, legacyEnabled: Boolean): Boolean {
@@ -27,11 +49,17 @@ class DnsAdblockStorage(private val store: KeyValueStore) {
     }
 
     fun saveConfig(config: AdblockConfig) {
+        val filterUrls = JSONArray()
+        config.filterUrls.forEach { filterUrls.put(it) }
         val json = JSONObject()
             .put("dohUrl", config.dohUrl)
             .put("enabled", config.enabled)
             .put("strictMode", config.strictMode)
             .put("trackerBlockingMode", config.trackerBlockingMode.name)
+            .put("filterUrls", filterUrls)
+            .put("customBlockRules", config.customBlockRules)
+            .put("customAllowRules", config.customAllowRules)
+            .put("autoUpdateFilters", config.autoUpdateFilters)
         store.putString(CONFIG_KEY, json.toString())
     }
 

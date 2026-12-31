@@ -30,6 +30,19 @@ object BuiltInBlocklist {
         "media.net",
         "openx.net",
         "outbrain.com",
+        "adsterra.com",
+        "adcash.com",
+        "clickadu.com",
+        "exoclick.com",
+        "highperformanceformat.com",
+        "hilltopads.net",
+        "juicyads.com",
+        "onclickads.net",
+        "popads.net",
+        "popcash.net",
+        "profitableratecpm.com",
+        "propellerads.com",
+        "trafficjunky.net",
         "pubmatic.com",
         "rubiconproject.com",
         "smartadserver.com",
@@ -73,7 +86,6 @@ object BuiltInBlocklist {
         "adservice",
         "adserving",
         "analytics",
-        "tracking",
     )
 
     fun isBlockedHost(host: String, mode: TrackerBlockingMode): Boolean {
