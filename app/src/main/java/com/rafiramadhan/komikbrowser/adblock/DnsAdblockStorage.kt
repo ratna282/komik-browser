@@ -12,6 +12,7 @@ class DnsAdblockStorage(val store: KeyValueStore) {
             AdblockConfig(
                 dohUrl = json.optString("dohUrl"),
                 enabled = json.optBoolean("enabled", false),
+                adblockEnabled = json.optBoolean("adblockEnabled", true),
                 strictMode = json.optBoolean("strictMode", false),
                 trackerBlockingMode = trackerModeOf(json),
                 filterUrls = stringList(json.opt("filterUrls")),
@@ -48,7 +49,7 @@ class DnsAdblockStorage(val store: KeyValueStore) {
         if (store.getString(CONFIG_KEY) != null) return false
         val url = legacyDohUrl.trim()
         if (url.isEmpty() && !legacyEnabled) return false
-        saveConfig(AdblockConfig(dohUrl = url, enabled = legacyEnabled))
+        saveConfig(AdblockConfig(dohUrl = url, enabled = legacyEnabled, adblockEnabled = true))
         return true
     }
 
@@ -58,6 +59,7 @@ class DnsAdblockStorage(val store: KeyValueStore) {
         val json = JSONObject()
             .put("dohUrl", config.dohUrl)
             .put("enabled", config.enabled)
+            .put("adblockEnabled", config.adblockEnabled)
             .put("strictMode", config.strictMode)
             .put("trackerBlockingMode", config.trackerBlockingMode.name)
             .put("filterUrls", filterUrls)

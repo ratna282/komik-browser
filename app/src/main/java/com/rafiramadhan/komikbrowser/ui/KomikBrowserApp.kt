@@ -50,6 +50,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.rafiramadhan.komikbrowser.ui.adblock.AdblockDnsSettingsScreen
+import com.rafiramadhan.komikbrowser.ui.adblock.AdblockTrackerScreen
+import com.rafiramadhan.komikbrowser.ui.adblock.DnsSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BookmarksScreen
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.proxy.ProxySettingsScreen
@@ -172,9 +174,17 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         onTest = { current -> viewModel.proxyController.testProxy(current) },
                         onBack = { navigateBack() },
                     )
-                    "adblock-dns", "ublockdns", "ublock" -> Column(Modifier.fillMaxSize()) {
-                        SecondaryTopBar(title = "Adblock & DNS", onBack = { navigateBack() })
-                        AdblockDnsSettingsScreen(
+                    "adblock-tracker" -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "Blokir Iklan & Pelacak", onBack = { navigateBack() })
+                        AdblockTrackerScreen(
+                            controller = viewModel.dnsAdblockController,
+                            onUpdateFilters = { viewModel.refreshFilters() },
+                            filterMessage = viewModel.filterUpdateMessage,
+                        )
+                    }
+                    "dns-settings", "adblock-dns", "ublockdns", "ublock" -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "DNS Aman (DoH)", onBack = { navigateBack() })
+                        DnsSettingsScreen(
                             controller = viewModel.dnsAdblockController,
                             internalDnsEnabled = viewModel.dnsAdblockController.state.value.config.internalDnsEnabled,
                             onInternalDnsChange = { on ->
@@ -183,8 +193,6 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                                 )
                             },
                             proxyActive = viewModel.proxySettings.enabled,
-                            onUpdateFilters = { viewModel.refreshFilters() },
-                            filterMessage = viewModel.filterUpdateMessage,
                         )
                     }
                     "bookmarks" -> Column(Modifier.fillMaxSize()) {
@@ -344,7 +352,12 @@ private fun SettingsRouteContent(
         onOpenTranslator = { onOpenRoute("translator") },
         onOpenBrowserSettings = { onOpenRoute("browser-settings") },
         onOpenBookmarks = { onOpenRoute("bookmarks") },
-        onOpenAdblockDns = { onOpenRoute("adblock-dns") },
+        onOpenAdblockDns = { onOpenRoute("adblock-tracker") },
+        onOpenAdblockTracker = { onOpenRoute("adblock-tracker") },
+        onOpenDnsSettings = { onOpenRoute("dns-settings") },
+        adblockEnabled = viewModel.dnsAdblockController.state.value.config.adblockEnabled,
+        adblockBlockedCount = viewModel.dnsAdblockController.state.value.blockedCount,
+        dnsEnabled = viewModel.dnsAdblockController.state.value.config.enabled,
         onThemeModeChange = { mode ->
             viewModel.updateSettings(viewModel.settings.copy(themeMode = mode.id))
         },

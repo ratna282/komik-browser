@@ -59,6 +59,11 @@ fun SettingsScreen(
     onOpenBrowserSettings: () -> Unit = {},
     onOpenBookmarks: () -> Unit = {},
     onOpenAdblockDns: () -> Unit = {},
+    onOpenAdblockTracker: () -> Unit = { onOpenAdblockDns() },
+    onOpenDnsSettings: () -> Unit = { onOpenAdblockDns() },
+    adblockEnabled: Boolean = false,
+    adblockBlockedCount: Int = 0,
+    dnsEnabled: Boolean = false,
     onThemeModeChange: (ThemeMode) -> Unit = {},
     onDynamicColorChange: (Boolean) -> Unit = {},
     showTitle: Boolean = true,
@@ -72,10 +77,15 @@ fun SettingsScreen(
     val dohHost = remember(settings.dohUrl) {
         runCatching { java.net.URI(settings.dohUrl).host }.getOrNull().orEmpty()
     }
-    val adblockSubtitle = if (settings.adblockEnabled) {
+    val adblockSubtitle = if (adblockEnabled) {
+        "Aktif • $adblockBlockedCount diblokir"
+    } else {
+        "Nonaktif"
+    }
+    val dnsSubtitle = if (dnsEnabled) {
         "Aktif • ${dohHost.ifBlank { "DoH" }}"
     } else {
-        "Nonaktif • DNS lokal"
+        "Nonaktif"
     }
     val proxySubtitle = if (proxyEnabled && proxyHost.isNotBlank()) "Aktif • $proxyHost" else "Normal"
     val aiSubtitle = if (settings.ai.apiKey.isNotBlank() && settings.ai.model.isNotBlank()) {
@@ -123,10 +133,18 @@ fun SettingsScreen(
         SettingsSection(title = "Privasi & Koneksi") {
             SettingsRow(
                 icon = Icons.Default.Security,
-                title = "Adblock & DNS (browser)",
+                title = "Blokir Iklan & Pelacak",
                 subtitle = adblockSubtitle,
-                onClick = onOpenAdblockDns,
+                onClick = onOpenAdblockTracker,
                 tag = "settings-adblock",
+            )
+            SectionDivider()
+            SettingsRow(
+                icon = Icons.Default.Public,
+                title = "DNS Aman (DoH)",
+                subtitle = dnsSubtitle,
+                onClick = onOpenDnsSettings,
+                tag = "settings-dns",
             )
             SectionDivider()
             SettingsRow(

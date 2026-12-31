@@ -266,6 +266,15 @@ class AdblockDnsController(
     fun saveAndUse(rawUrl: String, strictMode: Boolean): Boolean =
         save(rawUrl, enabled = true, strictMode = strictMode)
 
+    /** Mengaktifkan/mematikan Blokir Iklan & Pelacak tanpa mengubah DNS Aman. */
+    fun setAdblockEnabled(enabled: Boolean) {
+        updateConfig { it.copy(adblockEnabled = enabled) }
+        filterEngine = null
+    }
+
+    /** Mengaktifkan/mematikan DNS Aman (DoH) tanpa mengubah Blokir Iklan & Pelacak. */
+    fun setDohEnabled(enabled: Boolean): Boolean = setEnabled(enabled)
+
     fun setEnabled(enabled: Boolean): Boolean {
         val current = storage.loadConfig()
         if (enabled) {
@@ -359,6 +368,7 @@ class AdblockDnsController(
         if (!config.enabled || !config.blockFirstLoad3p) return false
         val host = runCatching { URI(url.trim()).host }.getOrNull()?.let(::normalizeHost) ?: return false
         if (host.isEmpty() || isBypassedHost(host) || isWhitelisted(host)) return false
+        if (AntiBotBypassHosts.isBypassedHost(host) || AntiBotBypassHosts.isAuthHost(host) || AntiBotBypassHosts.isChallengeUrl(url)) return false
         if (pageHost != null && isWhitelisted(pageHost)) return false
         if (pageHost != null && !FilterRuleEngine.isThirdParty(host, normalizeHost(pageHost))) return false
         cachedLookupFn(host)?.let { return it.blocked }
@@ -389,36 +399,39 @@ class AdblockDnsController(
         if (isBypassedHost(host)) return false
 
         val config = _state.value.config
+        val adblockOn = config.adblockEnabled
         // Host/path anti-bot & captcha selalu diizinkan sebelum filter, built-in,
-        // maupun DoH — kecuali pengguna memblokirnya secara manual lewat aturan kustom.
+        // maupun DoH - kecuali pengguna memblokirnya manual lewat aturan kustom.
         val antiBotHost = AntiBotBypassHosts.isBypassedHost(host) || AntiBotBypassHosts.isAuthHost(host)
         val antiBotPath = AntiBotBypassHosts.isChallengeUrl(url)
-        if ((antiBotHost || antiBotPath) && !matchesCustomRules(host, config.customBlockRules)) {
+        if ((antiBotHost || antiBotPath) && !(adblockOn && matchesCustomRules(host, config.customBlockRules))) {
             recordActivity(pageHost, host, ActivityDecision.BYPASS, ActivitySource.WHITELIST)
             return false
         }
 
-        val engine = currentEngine()
-        val thirdParty = pageHost?.let { FilterRuleEngine.isThirdParty(host, it) }
-        if (engine.ruleCount > 0) {
-            if (engine.isException(url, pageHost, thirdParty)) {
-                recordActivity(pageHost, host, ActivityDecision.ALLOWED, ActivitySource.FILTER_LIST)
-                return false
-            }
-            if (engine.isBlocked(url, pageHost, thirdParty)) {
-                val source = if (matchesCustomRules(host, config.customBlockRules)) {
-                    ActivitySource.CUSTOM
-                } else {
-                    ActivitySource.FILTER_LIST
+        if (adblockOn) {
+            val engine = currentEngine()
+            val thirdParty = pageHost?.let { FilterRuleEngine.isThirdParty(host, it) }
+            if (engine.ruleCount > 0) {
+                if (engine.isException(url, pageHost, thirdParty)) {
+                    recordActivity(pageHost, host, ActivityDecision.ALLOWED, ActivitySource.FILTER_LIST)
+                    return false
                 }
-                recordActivity(pageHost, host, ActivityDecision.BLOCKED, source)
+                if (engine.isBlocked(url, pageHost, thirdParty)) {
+                    val source = if (matchesCustomRules(host, config.customBlockRules)) {
+                        ActivitySource.CUSTOM
+                    } else {
+                        ActivitySource.FILTER_LIST
+                    }
+                    recordActivity(pageHost, host, ActivityDecision.BLOCKED, source)
+                    return true
+                }
+            }
+
+            if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode, pageHost)) {
+                recordActivity(pageHost, host, ActivityDecision.BLOCKED, ActivitySource.BUILT_IN)
                 return true
             }
-        }
-
-        if (BuiltInBlocklist.isBlockedHost(host, config.trackerBlockingMode, pageHost)) {
-            recordActivity(pageHost, host, ActivityDecision.BLOCKED, ActivitySource.BUILT_IN)
-            return true
         }
         if (!config.enabled) return false
         cachedLookupFn(host)?.let {
@@ -483,7 +496,11 @@ class AdblockDnsController(
     }
 
     /** Selector kosmetik dari aturan filter list (## / #@#) untuk halaman. */
-    fun cosmeticSelectors(pageHost: String?): List<String> = currentEngine().hiddenSelectors(pageHost)
+    fun cosmeticSelectors(pageHost: String?): List<String> {
+        val config = _state.value.config
+        if (!config.adblockEnabled || !config.cosmeticHidingEnabled) return emptyList()
+        return currentEngine().hiddenSelectors(pageHost)
+    }
 
     suspend fun resolveHost(host: String): DohLookup? {
         val config = _state.value.config

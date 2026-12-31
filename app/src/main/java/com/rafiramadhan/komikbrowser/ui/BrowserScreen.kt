@@ -917,7 +917,8 @@ fun BrowserScreen(
                 isUserGesture: Boolean,
                 resultMsg: Message,
             ): Boolean {
-                val popupGuard = adblock?.state?.value?.config?.popupGuardEnabled ?: false
+                val adblockCfg = adblock?.state?.value?.config
+                val popupGuard = adblockCfg?.let { it.adblockEnabled && it.popupGuardEnabled } ?: false
                 if (popupGuard && !isUserGesture) return false
                 if (popupGuard && !PopupPolicy.shouldOpenWindow(isUserGesture)) return false
                 val opener = controller.tabs.value.tabs.firstOrNull { it.id == tabId } ?: return false
@@ -995,7 +996,8 @@ fun BrowserScreen(
                     val controllerForAdblock = adblock
                     if (controllerForAdblock != null) {
                         // Popup/redirect guard: redirect lintas domain tanpa gesture pengguna.
-                        if (controllerForAdblock.state.value.config.popupGuardEnabled && !hasGesture) {
+                        val guardCfg = controllerForAdblock.state.value.config
+                        if (guardCfg.adblockEnabled && guardCfg.popupGuardEnabled && !hasGesture) {
                             val newHost = hostOfUrl(url)
                             val currentHost = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url)
                             val guard = AdblockScripts(true)

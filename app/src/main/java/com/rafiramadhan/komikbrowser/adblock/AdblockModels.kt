@@ -5,6 +5,7 @@ enum class TrackerBlockingMode { NORMAL, AGGRESSIVE, INACTIVE }
 data class AdblockConfig(
     val dohUrl: String = "",
     val enabled: Boolean = false,
+    val adblockEnabled: Boolean = true,
     val strictMode: Boolean = false,
     val trackerBlockingMode: TrackerBlockingMode = TrackerBlockingMode.NORMAL,
     val filterUrls: List<String> = emptyList(),

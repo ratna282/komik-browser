@@ -372,4 +372,63 @@ class AdblockDnsControllerTest {
     private fun cacheCleanup() {
         cachedBlocked = null
     }
+
+    @Test fun adblockAndDohTogglesAreIndependentAcrossFourCombinations() = runTest {
+        val controller = newController()
+        cachedBlocked = "tracker.test"
+        controller.updateFilterSettings(
+            filterUrls = emptyList(),
+            customBlockRules = "||custom-iklan.test^",
+            customAllowRules = "",
+            autoUpdateFilters = false,
+        )
+
+        // adblock ON, DoH OFF: filter + built-in work, DoH cache ignored.
+        controller.setAdblockEnabled(true)
+        controller.setDohEnabled(false)
+        assertFalse(controller.state.value.config.enabled)
+        assertTrue(controller.isHostBlocked("doubleclick.net"))
+        assertTrue(controller.isHostBlocked("custom-iklan.test"))
+        assertFalse(controller.isHostBlocked("tracker.test"))
+
+        // adblock ON, DoH ON: both active.
+        controller.saveAndUse("https://dns.test/q", strictMode = false)
+        assertTrue(controller.state.value.config.adblockEnabled)
+        assertTrue(controller.state.value.config.enabled)
+        assertTrue(controller.isHostBlocked("doubleclick.net"))
+        assertTrue(controller.isHostBlocked("custom-iklan.test"))
+        assertTrue(controller.isHostBlocked("tracker.test"))
+
+        // adblock OFF, DoH ON: only DNS cache blocks; built-in/filter disabled.
+        controller.setAdblockEnabled(false)
+        assertTrue(controller.state.value.config.enabled)
+        assertFalse(controller.isHostBlocked("doubleclick.net"))
+        assertFalse(controller.isHostBlocked("custom-iklan.test"))
+        assertTrue(controller.isHostBlocked("tracker.test"))
+
+        // adblock OFF, DoH OFF: pure browser, nothing blocked.
+        controller.setDohEnabled(false)
+        assertFalse(controller.isHostBlocked("doubleclick.net"))
+        assertFalse(controller.isHostBlocked("custom-iklan.test"))
+        assertFalse(controller.isHostBlocked("tracker.test"))
+        assertEquals(emptyList<String>(), controller.cosmeticSelectors("situs.test"))
+        advanceUntilIdle()
+    }
+
+    @Test fun disabledAdblockSkipsCosmeticHidingAndPopupGuard() = runTest {
+        val controller = newController()
+        controller.setCosmeticHidingEnabled(true)
+        controller.setPopupGuardEnabled(true)
+        controller.updateFilterSettings(
+            filterUrls = emptyList(),
+            customBlockRules = "",
+            customAllowRules = "",
+            autoUpdateFilters = false,
+        )
+        controller.setAdblockEnabled(false)
+        assertFalse(controller.state.value.config.adblockEnabled)
+        assertTrue(controller.state.value.config.cosmeticHidingEnabled)
+        assertEquals(emptyList<String>(), controller.cosmeticSelectors("situs.test"))
+        advanceUntilIdle()
+    }
 }
