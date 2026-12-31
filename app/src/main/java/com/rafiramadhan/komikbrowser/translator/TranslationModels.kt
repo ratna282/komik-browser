@@ -76,6 +76,8 @@ data class PageTranslationState(
     val imageProgressFailed: Int = 0,
     val visibleOnly: Boolean = true,
     val autoTranslate: Boolean = false,
+    val restoredForCurrentLoad: Boolean = false,
+    val imageConcurrency: Int = 2,
 )
 
 data class TranslatorUiState(

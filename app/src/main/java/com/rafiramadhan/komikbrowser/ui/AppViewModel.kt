@@ -39,6 +39,7 @@ import com.rafiramadhan.komikbrowser.translator.AiGateway
 import com.rafiramadhan.komikbrowser.translator.PageImageLoader
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.TranslationCache
+import com.rafiramadhan.komikbrowser.translator.TranslationSessionManager
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -100,13 +101,21 @@ class AppViewModel(
         strictModeProvider = { dnsAdblockController.state.value.config.strictMode },
         proxyActiveProvider = { proxySettings.enabled },
     )
-    val pageImageLoader = PageImageLoader(httpClient) { host -> dnsAdblockController.isHostBlocked(host) }
-    val pageTranslatorController = PageTranslationController(
-        viewModelScope,
-        settingsStore,
-        aiClient,
-        pageImageLoader,
+    val pageImageLoader = PageImageLoader(
+        httpClient = httpClient,
+        urlBlocker = { url -> dnsAdblockController.isRequestBlocked(url) },
+        hostBlocker = { host -> dnsAdblockController.isHostBlocked(host) },
     )
+    val translationSessions = TranslationSessionManager { tabId ->
+        PageTranslationController(
+            scope = viewModelScope,
+            settingsStore = settingsStore,
+            gateway = aiClient,
+            imageLoader = pageImageLoader,
+        )
+    }
+    val pageTranslatorController: PageTranslationController
+        get() = translationSessions.sessionFor(null).controller
     fun start() {
         val saved = TabStateCodec.decode(store.getString(TABS_V2_KEY))
         if (saved.isNotEmpty()) {
@@ -155,6 +164,7 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        translationSessions.closeAll()
         dnsAdblockController.close()
         proxyController.close()
         super.onCleared()
@@ -222,3 +232,4 @@ class AppViewModel(
         const val TABS_V2_KEY = "tabs_v2"
     }
 }
+

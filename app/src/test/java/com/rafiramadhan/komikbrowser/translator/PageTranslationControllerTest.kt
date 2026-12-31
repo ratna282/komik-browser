@@ -8,6 +8,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
@@ -496,5 +497,135 @@ class PageTranslationControllerTest {
 
         controller.onTextBlocks(listOf("Web"), plainText = false)
         assertFalse(controller.state.value.isPlainText)
+    }
+
+    @Test fun preferencesPersistAcrossControllerInstances() = runTest {
+        val first = newController()
+        assertEquals(PageTranslationMode.TEXT, first.state.value.mode)
+        assertTrue(first.state.value.visibleOnly)
+        assertEquals(2, first.state.value.imageConcurrency)
+
+        first.setMode(PageTranslationMode.ALL)
+        first.setVisibleOnly(false)
+        first.setReaderTheme("sepia")
+        first.setReaderZoom(150)
+        first.setImageConcurrency(1)
+
+        val second = newController()
+        assertEquals(PageTranslationMode.ALL, second.state.value.mode)
+        assertFalse(second.state.value.visibleOnly)
+        assertEquals("sepia", second.state.value.readerTheme)
+        assertEquals(150, second.state.value.readerZoom)
+        assertEquals(1, second.state.value.imageConcurrency)
+
+        second.setImageConcurrency(9)
+        assertEquals(2, second.state.value.imageConcurrency)
+        second.setImageConcurrency(0)
+        assertEquals(1, second.state.value.imageConcurrency)
+    }
+
+    @Test fun smartSetModeAllPreservesCompletedTextAndOnlyDropsLeavingPath() = runTest {
+        gateway.pageResult = listOf("Terjemahan")
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        controller.translateText()
+        advanceUntilIdle()
+        val textBefore = controller.state.value.translations
+        assertTrue(!textBefore.isNullOrEmpty())
+
+        controller.setMode(PageTranslationMode.ALL)
+        assertEquals(PageTranslationMode.ALL, controller.state.value.mode)
+        assertEquals(textBefore, controller.state.value.translations)
+
+        controller.setMode(PageTranslationMode.IMAGE)
+        assertTrue(controller.state.value.translations.isNullOrEmpty())
+        assertEquals(PageTranslationMode.IMAGE, controller.state.value.mode)
+    }
+
+    @Test fun attachOrOpenPanelDoesNotCancelRunningTranslation() = runTest {
+        val gate = CompletableDeferred<Unit>()
+        gateway.pageGate = gate
+        gateway.pageResult = listOf("Selesai")
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        controller.translateText()
+        runCurrent()
+        assertTrue(controller.state.value.isLoading)
+
+        controller.attachOrOpenPanel()
+        assertTrue(controller.state.value.isLoading)
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Selesai", controller.state.value.translations?.single()?.translated)
+        assertFalse(controller.state.value.isLoading)
+
+        controller.restartTranslation()
+        assertTrue(controller.state.value.translations.isNullOrEmpty())
+        assertFalse(controller.state.value.isLoading)
+    }
+
+    @Test fun restoreBlocksAutoOnlyForCurrentLoadWhenAutoOn() = runTest {
+        val controller = newController()
+        controller.setAutoTranslate(true)
+        controller.restore()
+        assertTrue(controller.state.value.restoredForCurrentLoad)
+        controller.clearRestoredForCurrentLoad()
+        assertFalse(controller.state.value.restoredForCurrentLoad)
+
+        controller.setAutoTranslate(false)
+        controller.restore()
+        assertFalse(controller.state.value.restoredForCurrentLoad)
+    }
+
+    @Test fun shouldAutoTranslateAndMismatchHint() {
+        assertTrue(PageTranslationController.shouldAutoTranslate("https://komik.test/ch1"))
+        assertTrue(PageTranslationController.shouldAutoTranslate("http://komik.test/ch1"))
+        assertTrue(PageTranslationController.shouldAutoTranslate("txt://lokal/abc"))
+        assertTrue(PageTranslationController.shouldAutoTranslate("file:///sdcard/a.html"))
+        assertTrue(PageTranslationController.shouldAutoTranslate("content://media/1"))
+        assertFalse(PageTranslationController.shouldAutoTranslate(null))
+        assertFalse(PageTranslationController.shouldAutoTranslate(""))
+        assertFalse(PageTranslationController.shouldAutoTranslate("about:blank"))
+
+        assertEquals(
+            "Halaman teks: beralih ke mode Teks untuk menerjemahkan.",
+            PageTranslationController.mismatchHint(PageTranslationMode.IMAGE, isPlainText = true, hasImages = false, hasText = true),
+        )
+        assertEquals(
+            "Halaman komik bergambar: beralih ke mode Gambar untuk menerjemahkan.",
+            PageTranslationController.mismatchHint(PageTranslationMode.TEXT, isPlainText = false, hasImages = true, hasText = false),
+        )
+        assertNull(PageTranslationController.mismatchHint(PageTranslationMode.ALL, false, true, true))
+    }
+
+    @Test fun globalSemaphoreLimitsImageWorkersAcrossControllers() = runTest {
+        val active = java.util.concurrent.atomic.AtomicInteger(0)
+        val maxActive = java.util.concurrent.atomic.AtomicInteger(0)
+        val gate = CompletableDeferred<Unit>()
+        val detector = ImageTextDetector { _, _, _, _, _ ->
+            val now = active.incrementAndGet()
+            maxActive.updateAndGet { maxOf(it, now) }
+            gate.await()
+            active.decrementAndGet()
+            ImageTextResult(false, emptyList())
+        }
+        val bytes = android.graphics.Bitmap.createBitmap(64, 64, android.graphics.Bitmap.Config.ARGB_8888).let { bmp ->
+            java.io.ByteArrayOutputStream().also { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }.toByteArray()
+        }
+        loader.result = PageImageBytes(bytes, "image/png")
+        val a = PageTranslationController(this, settingsStore, gateway, loader, null, detector)
+        val b = PageTranslationController(this, settingsStore, gateway, loader, null, detector)
+        val images = (0 until 4).map { PageImage("https://img.test/$it.png", 64, 64, true) }
+        a.onImages(images)
+        b.onImages(images)
+        a.translateAllImages()
+        b.translateAllImages()
+        runCurrent()
+        assertEquals(2, active.get())
+        gate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals(2, maxActive.get())
+        assertEquals(ImageItemStatus.NO_TEXT, a.state.value.imageItems.first().status)
+        assertEquals(ImageItemStatus.NO_TEXT, b.state.value.imageItems.first().status)
     }
 }

@@ -6,11 +6,15 @@ import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
 
@@ -23,15 +27,70 @@ class PageTranslationController(
     private val detector: ImageTextDetector = VisionImageTextDetector(gateway),
     private val imageTimeoutMs: Long = IMAGE_TIMEOUT_MS,
 ) {
-    private val _state = MutableStateFlow(
-        PageTranslationState(autoTranslate = settingsStore.load().autoTranslatePages),
-    )
+    private val _state = MutableStateFlow(initialState())
     val state: StateFlow<PageTranslationState> = _state.asStateFlow()
 
     private var textVersion = 0
     private var imageVersion = 0
     private var textJob: Job? = null
     private var imageJob: Job? = null
+    @Volatile private var backgroundPaused = false
+    @Volatile private var isBackgroundTab = false
+
+    fun setTabActive(active: Boolean) {
+        isBackgroundTab = !active
+    }
+
+    /** Lepas seluruh job saat tab ditutup. */
+    fun close() {
+        invalidatePending()
+        backgroundPaused = true
+    }
+
+    private fun initialState(): PageTranslationState {
+        val settings = settingsStore.load()
+        val mode = runCatching { PageTranslationMode.valueOf(settings.translationMode) }
+            .getOrDefault(PageTranslationMode.TEXT)
+        return PageTranslationState(
+            mode = mode,
+            visibleOnly = settings.translationVisibleOnly,
+            autoTranslate = settings.autoTranslatePages,
+            readerTheme = settings.readerTheme,
+            readerZoom = settings.readerZoom.coerceIn(MIN_ZOOM, MAX_ZOOM),
+            imageConcurrency = settings.imageConcurrency.coerceIn(1, 2),
+        )
+    }
+
+    private fun updateSettings(transform: (com.rafiramadhan.komikbrowser.settings.BrowserSettings) -> com.rafiramadhan.komikbrowser.settings.BrowserSettings) {
+        settingsStore.save(transform(settingsStore.load()))
+    }
+
+    /** Hook lifecycle: jeda pemrosesan gambar di tab latar belakang. */
+    fun pauseBackground() {
+        backgroundPaused = true
+    }
+
+    /** Hook lifecycle: lanjutkan pemrosesan saat tab kembali aktif. */
+    fun resumeBackground() {
+        backgroundPaused = false
+    }
+
+    fun setImageConcurrency(value: Int) {
+        val normalized = value.coerceIn(1, 2)
+        updateSettings { it.copy(imageConcurrency = normalized) }
+        _state.update { it.copy(imageConcurrency = normalized) }
+    }
+
+    /** Membuka panel tanpa membatalkan/menghapus proses yang sedang berjalan. */
+    fun attachOrOpenPanel() {
+        _state.update { it.copy(autoTranslate = settingsStore.load().autoTranslatePages) }
+    }
+
+    /** Mengulang terjemahan dari awal: batalkan job lalu reset status. */
+    fun restartTranslation() {
+        invalidatePending()
+        _state.value = initialState()
+    }
 
     private fun invalidateText() {
         textVersion++
@@ -51,8 +110,7 @@ class PageTranslationController(
     }
 
     fun openPanel() {
-        invalidatePending()
-        _state.value = PageTranslationState(autoTranslate = settingsStore.load().autoTranslatePages)
+        restartTranslation()
     }
 
     fun setAutoTranslate(on: Boolean) {
@@ -61,19 +119,37 @@ class PageTranslationController(
     }
 
     fun setMode(mode: PageTranslationMode) {
-        invalidatePending()
+        val previous = _state.value.mode
+        updateSettings { it.copy(translationMode = mode.name) }
+        val wasText = previous == PageTranslationMode.TEXT || previous == PageTranslationMode.ALL
+        val willText = mode == PageTranslationMode.TEXT || mode == PageTranslationMode.ALL
+        val wasImage = previous == PageTranslationMode.IMAGE || previous == PageTranslationMode.ALL
+        val willImage = mode == PageTranslationMode.IMAGE || mode == PageTranslationMode.ALL
+        val sameMode = previous == mode
+        val dropText = (wasText && !willText) || (sameMode && mode == PageTranslationMode.IMAGE)
+        val dropImage = (wasImage && !willImage) || (sameMode && mode == PageTranslationMode.TEXT)
+        if (dropText) invalidateText()
+        if (dropImage) invalidateImage()
         _state.update { state ->
             state.copy(
                 mode = mode,
-                isLoading = false,
+                isLoading = if (dropText) false else state.isLoading,
                 error = null,
-                imageBatchRunning = false,
-                imageItems = state.imageItems.map { item ->
-                    if (item.status == ImageItemStatus.TRANSLATING) {
-                        item.copy(status = ImageItemStatus.PENDING)
-                    } else {
-                        item
+                translations = if (dropText) null else state.translations,
+                applied = if (dropText) false else state.applied,
+                progressChunk = if (dropText) 0 else state.progressChunk,
+                progressTotal = if (dropText) 0 else state.progressTotal,
+                imageBatchRunning = if (dropImage) false else state.imageBatchRunning,
+                imageItems = if (dropImage) {
+                    state.imageItems.map { item ->
+                        if (item.status == ImageItemStatus.TRANSLATING) {
+                            item.copy(status = ImageItemStatus.PENDING)
+                        } else {
+                            item
+                        }
                     }
+                } else {
+                    state.imageItems
                 },
             )
         }
@@ -103,11 +179,14 @@ class PageTranslationController(
             "dark" -> "dark"
             else -> "default"
         }
+        updateSettings { it.copy(readerTheme = normalized) }
         _state.update { it.copy(readerTheme = normalized) }
     }
 
     fun setReaderZoom(zoomPercent: Int) {
-        _state.update { it.copy(readerZoom = zoomPercent.coerceIn(MIN_ZOOM, MAX_ZOOM)) }
+        val clamped = zoomPercent.coerceIn(MIN_ZOOM, MAX_ZOOM)
+        updateSettings { it.copy(readerZoom = clamped) }
+        _state.update { it.copy(readerZoom = clamped) }
     }
 
     fun translateText() {
@@ -230,11 +309,17 @@ class PageTranslationController(
                 imageProgressTotal = 0,
                 imageProgressDone = 0,
                 imageProgressFailed = 0,
+                restoredForCurrentLoad = state.autoTranslate,
                 imageItems = state.imageItems.map { item ->
                     item.copy(status = ImageItemStatus.PENDING, blocks = emptyList(), error = null)
                 },
             )
         }
+    }
+
+    /** Navigasi/reload berikutnya: izinkan auto-translate berjalan lagi. */
+    fun clearRestoredForCurrentLoad() {
+        _state.update { it.copy(restoredForCurrentLoad = false) }
     }
 
     fun onImages(images: List<PageImage>) {
@@ -257,6 +342,7 @@ class PageTranslationController(
     }
 
     fun setVisibleOnly(visibleOnly: Boolean) {
+        updateSettings { it.copy(translationVisibleOnly = visibleOnly) }
         _state.update { it.copy(visibleOnly = visibleOnly) }
     }
 
@@ -318,6 +404,8 @@ class PageTranslationController(
             }
         }
         val version = imageVersion
+        val allowedSlots = if (isBackgroundTab) 1 else current.imageConcurrency.coerceIn(1, 2)
+        val localLimit = Semaphore(allowedSlots)
         _state.update {
             it.copy(
                 imageItems = items,
@@ -329,41 +417,57 @@ class PageTranslationController(
             )
         }
         imageJob = scope.launch {
+            val lock = Any()
             var done = 0
             var failed = 0
             try {
-                for (index in targets) {
-                    if (version != imageVersion) return@launch
-                    val image = current.images.getOrNull(index) ?: continue
-                    updateImageItem(version, index) {
-                        it.copy(status = ImageItemStatus.TRANSLATING, blocks = emptyList(), error = null)
-                    }
-                    val outcome = withTimeoutOrNull(imageTimeoutMs) {
-                        processImage(version, index, image, referer, userAgent, cookie)
-                    }
-                    if (version != imageVersion) return@launch
-                    done++
-                    if (outcome == null) {
-                        failed++
-                        updateImageItem(version, index) {
-                            it.copy(status = ImageItemStatus.ERROR, error = IMAGE_TIMEOUT_MESSAGE)
-                        }
-                    } else {
-                        if (outcome.status == ImageItemStatus.ERROR) failed++
-                        updateImageItem(version, index) {
-                            it.copy(status = outcome.status, blocks = outcome.blocks, error = outcome.error)
-                        }
-                    }
-                    val doneSnapshot = done
-                    val failedSnapshot = failed
-                    _state.update {
-                        if (version != imageVersion) {
-                            it
-                        } else {
-                            it.copy(
-                                imageProgressDone = doneSnapshot,
-                                imageProgressFailed = failedSnapshot,
-                            )
+                supervisorScope {
+                    targets.forEach { index ->
+                        launch {
+                            globalImageSemaphore.withPermit {
+                                localLimit.withPermit {
+                                    if (version != imageVersion) return@launch
+                                    while (backgroundPaused && version == imageVersion) delay(100)
+                                    val image = current.images.getOrNull(index) ?: return@launch
+                                    updateImageItem(version, index) {
+                                        it.copy(status = ImageItemStatus.TRANSLATING, blocks = emptyList(), error = null)
+                                    }
+                                    val outcome = withTimeoutOrNull(imageTimeoutMs) {
+                                        processImage(version, index, image, referer, userAgent, cookie)
+                                    }
+                                    if (version != imageVersion) return@launch
+                                    var failedNow = false
+                                    if (outcome == null) {
+                                        failedNow = true
+                                        updateImageItem(version, index) {
+                                            it.copy(status = ImageItemStatus.ERROR, error = IMAGE_TIMEOUT_MESSAGE)
+                                        }
+                                    } else {
+                                        if (outcome.status == ImageItemStatus.ERROR) failedNow = true
+                                        updateImageItem(version, index) {
+                                            it.copy(status = outcome.status, blocks = outcome.blocks, error = outcome.error)
+                                        }
+                                    }
+                                    val doneSnapshot: Int
+                                    val failedSnapshot: Int
+                                    synchronized(lock) {
+                                        done++
+                                        if (failedNow) failed++
+                                        doneSnapshot = done
+                                        failedSnapshot = failed
+                                    }
+                                    _state.update {
+                                        if (version != imageVersion) {
+                                            it
+                                        } else {
+                                            it.copy(
+                                                imageProgressDone = doneSnapshot,
+                                                imageProgressFailed = failedSnapshot,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -501,6 +605,30 @@ class PageTranslationController(
     }
 
     companion object {
+        /** Semaphore(2) global lintas seluruh tab: maksimal 2 worker gambar aktif. */
+        private val globalImageSemaphore = Semaphore(2)
+
+        fun shouldAutoTranslate(url: String?): Boolean {
+            val trimmed = url?.trim()?.lowercase().orEmpty()
+            if (trimmed.isEmpty() || trimmed == "about:blank") return false
+            if (trimmed.startsWith("content://")) return true
+            if (trimmed.startsWith("file://")) return true
+            if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+                return !trimmed.contains("about:blank")
+            }
+            if (trimmed.startsWith("txt://")) return true
+            return false
+        }
+
+        /** Hint ringan saat mode tidak cocok dengan konten (bukan error). */
+        fun mismatchHint(mode: PageTranslationMode, isPlainText: Boolean, hasImages: Boolean, hasText: Boolean): String? {
+            return when {
+                mode == PageTranslationMode.IMAGE && isPlainText -> "Halaman teks: beralih ke mode Teks untuk menerjemahkan."
+                mode == PageTranslationMode.TEXT && hasImages && !hasText -> "Halaman komik bergambar: beralih ke mode Gambar untuk menerjemahkan."
+                else -> null
+            }
+        }
+
         const val GENERIC_ERROR = "Terjadi kesalahan."
         const val MIN_ZOOM = 80
         const val MAX_ZOOM = 200

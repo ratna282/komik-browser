@@ -108,6 +108,7 @@ import com.rafiramadhan.komikbrowser.translator.PageImageOverlay
 import com.rafiramadhan.komikbrowser.translator.PageScripts
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
+import com.rafiramadhan.komikbrowser.translator.TranslationSessionManager
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserToolbar
 import com.rafiramadhan.komikbrowser.ui.browser.FindInPageBar
 import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
@@ -126,6 +127,7 @@ fun BrowserScreen(
     controller: BrowserController,
     settings: BrowserSettings,
     pageTranslator: PageTranslationController,
+    translationSessions: TranslationSessionManager? = null,
     snackbarHostState: SnackbarHostState? = null,
     bookmarks: List<Bookmark> = emptyList(),
     recentHistory: List<HistoryEntry> = emptyList(),
@@ -143,9 +145,11 @@ fun BrowserScreen(
     onOpenProxy: () -> Unit = {},
 ) {
     val state by controller.tabs.collectAsState()
-    val pageState by pageTranslator.state.collectAsState()
-    val adblockState by (adblock?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(AdblockDnsState()) }).collectAsState()
     val activeTab = state.activeTab
+    val activeSession = translationSessions?.sessionFor(activeTab?.id)
+    val translator = activeSession?.controller ?: pageTranslator
+    val pageState by translator.state.collectAsState()
+    val adblockState by (adblock?.state ?: remember { kotlinx.coroutines.flow.MutableStateFlow(AdblockDnsState()) }).collectAsState()
     val engine = SearchEngines.byId(settings.searchEngineId)
     val context = androidx.compose.ui.platform.LocalContext.current
     val focusManager = LocalFocusManager.current
@@ -166,7 +170,6 @@ fun BrowserScreen(
     var menuOpen by remember { mutableStateOf(false) }
     var showPageTranslator by rememberSaveable { mutableStateOf(false) }
     var translatorCollapsed by rememberSaveable { mutableStateOf(false) }
-    var translationOriginTabId by remember { mutableStateOf<String?>(null) }
     var pendingAutoRecollect by remember { mutableStateOf(false) }
     var lastNavTabId by remember { mutableStateOf<String?>(null) }
     var lastNavUrl by remember { mutableStateOf<String?>(null) }
@@ -242,6 +245,7 @@ fun BrowserScreen(
     LaunchedEffect(activeTab?.id) {
         findState = FindInPageState()
         toolbarVisible = true
+        translationSessions?.onTabActivated(activeTab?.id)
     }
 
     LaunchedEffect(settings.desktopMode) {
@@ -267,6 +271,7 @@ fun BrowserScreen(
             scrollApplied.remove(id)
             recentOrder.remove(id)
             progressMap.remove(id)
+            translationSessions?.onTabClosed(id)
         }
     }
 
@@ -349,7 +354,7 @@ fun BrowserScreen(
             capturedTabId, capturedUrl, activeTab?.id, activeTab?.url,
         )
         if (view == null) {
-            pageTranslator.onTextBlocks(emptyList())
+            translator.onTextBlocks(emptyList())
             onCollected()
             return
         }
@@ -357,8 +362,8 @@ fun BrowserScreen(
             if (!stillValid()) return@evaluateJavascript
             val plain = PageScripts.parsePlainText(raw)
             if (plain != null) {
-                pageTranslator.onTextBlocks(plain, plainText = true)
-                val current = pageTranslator.state.value
+                translator.onTextBlocks(plain, plainText = true)
+                val current = translator.state.value
                 applyReaderTheme(current.readerTheme, current.readerZoom)
                 onCollected()
             } else {
@@ -371,7 +376,7 @@ fun BrowserScreen(
                         if (batch.isNotEmpty() && collected.size < MAX_COLLECTED_TEXT_BLOCKS) {
                             fetchNext(reset = false)
                         } else {
-                            pageTranslator.onTextBlocks(collected.toList())
+                            translator.onTextBlocks(collected.toList())
                             onCollected()
                         }
                     }
@@ -386,7 +391,7 @@ fun BrowserScreen(
         val capturedTabId = activeTab?.id
         val capturedUrl = activeTab?.url
         if (view == null) {
-            pageTranslator.onImages(emptyList())
+            translator.onImages(emptyList())
             onCollected()
             return
         }
@@ -394,17 +399,24 @@ fun BrowserScreen(
             if (!translatorCollectStillValid(capturedTabId, capturedUrl, activeTab?.id, activeTab?.url)) {
                 return@evaluateJavascript
             }
-            pageTranslator.onImages(PageScripts.parseImages(raw))
+            translator.onImages(PageScripts.parseImages(raw))
             onCollected()
         }
     }
 
-    fun collectForMode(mode: PageTranslationMode, onCollected: () -> Unit = {}) {
-        translationOriginTabId = activeTab?.id
-        when (mode) {
-            PageTranslationMode.TEXT -> collectPageText(onCollected)
-            PageTranslationMode.IMAGE -> collectPageImages(onCollected)
-            PageTranslationMode.ALL -> collectPageText { collectPageImages(onCollected) }
+    fun collectForMode(
+        mode: PageTranslationMode,
+        includeText: Boolean = true,
+        includeImage: Boolean = true,
+        onCollected: () -> Unit = {},
+    ) {
+        val wantText = includeText && (mode == PageTranslationMode.TEXT || mode == PageTranslationMode.ALL)
+        val wantImage = includeImage && (mode == PageTranslationMode.IMAGE || mode == PageTranslationMode.ALL)
+        when {
+            wantText && wantImage -> collectPageText { collectPageImages(onCollected) }
+            wantText -> collectPageText(onCollected)
+            wantImage -> collectPageImages(onCollected)
+            else -> onCollected()
         }
     }
 
@@ -414,13 +426,13 @@ fun BrowserScreen(
             CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
         }.getOrNull()
         if (onlyVisible) {
-            pageTranslator.translateVisibleImages(
+            translator.translateVisibleImages(
                 referer = activeTab?.url,
                 userAgent = view?.settings?.userAgentString,
                 cookie = cookie,
             )
         } else {
-            pageTranslator.translateAllImages(
+            translator.translateAllImages(
                 referer = activeTab?.url,
                 userAgent = view?.settings?.userAgentString,
                 cookie = cookie,
@@ -429,11 +441,11 @@ fun BrowserScreen(
     }
 
     fun startTranslationForCurrentMode() {
-        val state = pageTranslator.state.value
+        val state = translator.state.value
         when (state.mode) {
             PageTranslationMode.TEXT -> {
                 if (state.textBlocks.isNotEmpty() && !state.isLoading) {
-                    pageTranslator.translateText()
+                    translator.translateText()
                 }
             }
             PageTranslationMode.IMAGE -> {
@@ -443,7 +455,7 @@ fun BrowserScreen(
             }
             PageTranslationMode.ALL -> {
                 if (state.textBlocks.isNotEmpty() && !state.isLoading) {
-                    pageTranslator.translateText()
+                    translator.translateText()
                 }
                 if (state.images.isNotEmpty() && !state.imageBatchRunning) {
                     translateImagesFromPanel(state.visibleOnly)
@@ -453,7 +465,7 @@ fun BrowserScreen(
     }
 
     fun maybeStartAutoTranslation() {
-        val state = pageTranslator.state.value
+        val state = translator.state.value
         if (!canStartAutoTranslation(state.autoTranslate, state.isLoading, state.imageBatchRunning)) return
         translatorCollapsed = true
         startTranslationForCurrentMode()
@@ -464,13 +476,12 @@ fun BrowserScreen(
         val tab = activeTab ?: return
         if (tab.id != capturedTabId) return
         if (capturedUrl != null && tab.url != capturedUrl && tab.content == null) return
-        if (!pageTranslator.state.value.autoTranslate) {
+        if (!translator.state.value.autoTranslate) {
             pendingAutoRecollect = false
             return
         }
         pendingAutoRecollect = false
-        translationOriginTabId = tab.id
-        collectForMode(pageTranslator.state.value.mode) { maybeStartAutoTranslation() }
+        collectForMode(translator.state.value.mode) { maybeStartAutoTranslation() }
     }
 
     LaunchedEffect(activeTab?.id, activeTab?.url, activeTab?.content) {
@@ -481,17 +492,13 @@ fun BrowserScreen(
             previousUrl = lastNavUrl,
             currentTabId = tab?.id,
             currentUrl = tab?.url,
-            originTabId = translationOriginTabId,
+            originTabId = activeSession?.tabId ?: tab?.id,
         )
         lastNavTabId = tab?.id
         lastNavUrl = tab?.url
         if (shouldReset) {
-            val prevMode = pageTranslator.state.value.mode
-            val prevVisibleOnly = pageTranslator.state.value.visibleOnly
-            val wasAuto = pageTranslator.state.value.autoTranslate
-            pageTranslator.openPanel()
-            pageTranslator.setMode(prevMode)
-            pageTranslator.setVisibleOnly(prevVisibleOnly)
+            val wasAuto = translator.state.value.autoTranslate
+            translator.restartTranslation()
             if (wasAuto) {
                 pendingAutoRecollect = true
                 val capturedTabId = tab?.id
@@ -511,15 +518,34 @@ fun BrowserScreen(
 
     fun openPageTranslator() {
         menuOpen = false
-        pageTranslator.openPanel()
+        translator.attachOrOpenPanel()
         showPageTranslator = true
         translatorCollapsed = false
-        collectForMode(pageTranslator.state.value.mode) { maybeStartAutoTranslation() }
+        val s = translator.state.value
+        val hasTextRoute = s.mode == PageTranslationMode.TEXT || s.mode == PageTranslationMode.ALL
+        val hasImageRoute = s.mode == PageTranslationMode.IMAGE || s.mode == PageTranslationMode.ALL
+        val needText = hasTextRoute && s.textBlocks.isEmpty()
+        val needImage = hasImageRoute && s.images.isEmpty()
+        if (needText || needImage) {
+            collectForMode(s.mode, includeText = needText, includeImage = needImage) {
+                maybeStartAutoTranslation()
+            }
+        }
     }
 
     fun changePageMode(mode: PageTranslationMode) {
-        pageTranslator.setMode(mode)
-        collectForMode(mode) { maybeStartAutoTranslation() }
+        val prev = translator.state.value.mode
+        translator.setMode(mode)
+        val prevText = prev == PageTranslationMode.TEXT || prev == PageTranslationMode.ALL
+        val prevImage = prev == PageTranslationMode.IMAGE || prev == PageTranslationMode.ALL
+        val nextText = mode == PageTranslationMode.TEXT || mode == PageTranslationMode.ALL
+        val nextImage = mode == PageTranslationMode.IMAGE || mode == PageTranslationMode.ALL
+        val s = translator.state.value
+        val needText = nextText && (!prevText || s.textBlocks.isEmpty())
+        val needImage = nextImage && (!prevImage || s.images.isEmpty())
+        collectForMode(mode, includeText = needText, includeImage = needImage) {
+            maybeStartAutoTranslation()
+        }
     }
 
     val backInputs = BackInputs(
@@ -552,20 +578,20 @@ fun BrowserScreen(
     LaunchedEffect(pageState.translations, pageState.applied, activeTab?.id) {
         val translations = pageState.translations
         if (translations != null && !pageState.applied &&
-            canApplyTranslationsOnTab(activeTab?.id, translationOriginTabId)
+            canApplyTranslationsOnTab(activeTab?.id, activeSession?.tabId)
         ) {
             val filled = MutableList<String?>(pageState.textBlocks.size) { null }
             translations.forEach { item ->
                 if (item.index in filled.indices) filled[item.index] = item.translated
             }
             activeWebView()?.evaluateJavascript(PageScripts.applyTranslationsScript(filled)) { }
-            pageTranslator.markApplied()
+            translator.markApplied()
         }
     }
 
     val doneImageItems = pageState.imageItems.filter { it.status == ImageItemStatus.DONE }
     LaunchedEffect(pageState.imageItems, activeTab?.id) {
-        if (!canApplyTranslationsOnTab(activeTab?.id, translationOriginTabId)) return@LaunchedEffect
+        if (!canApplyTranslationsOnTab(activeTab?.id, activeSession?.tabId)) return@LaunchedEffect
         val overlays = doneImageItems.map { item ->
             PageImageOverlay(item.image.src, item.blocks, item.index)
         }
@@ -1166,7 +1192,7 @@ fun BrowserScreen(
 
             if (showPageTranslator) {
                 PageTranslatorPanel(
-                    controller = pageTranslator,
+                    controller = translator,
                     onClose = { closePageTranslator() },
                     onTranslatePrimary = {
                         translatorCollapsed = true
@@ -1175,29 +1201,29 @@ fun BrowserScreen(
                     onRestore = {
                         activeWebView()?.evaluateJavascript(PageScripts.restoreTextScript()) { }
                         activeWebView()?.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
-                        pageTranslator.restore()
+                        translator.restore()
                     },
                     onThemeChange = { theme ->
-                        pageTranslator.setReaderTheme(theme)
-                        val current = pageTranslator.state.value
+                        translator.setReaderTheme(theme)
+                        val current = translator.state.value
                         applyReaderTheme(current.readerTheme, current.readerZoom)
                     },
                     onZoomChange = { zoom ->
-                        pageTranslator.setReaderZoom(zoom)
-                        val current = pageTranslator.state.value
+                        translator.setReaderZoom(zoom)
+                        val current = translator.state.value
                         applyReaderTheme(current.readerTheme, current.readerZoom)
                     },
                     onModeChange = { changePageMode(it) },
                     onAutoToggleChange = { on ->
-                        pageTranslator.setAutoTranslate(on)
-                        val state = pageTranslator.state.value
+                        translator.setAutoTranslate(on)
+                        val state = translator.state.value
                         if (canStartAutoTranslation(on, state.isLoading, state.imageBatchRunning)) {
                             translatorCollapsed = true
                             collectForMode(state.mode) { maybeStartAutoTranslation() }
                         }
                     },
-                    onCancelImageBatch = { pageTranslator.cancelImageBatch() },
-                    onToggleVisibleOnly = { pageTranslator.setVisibleOnly(it) },
+                    onCancelImageBatch = { translator.cancelImageBatch() },
+                    onToggleVisibleOnly = { translator.setVisibleOnly(it) },
                     collapsed = translatorCollapsed,
                     onToggleCollapsed = { translatorCollapsed = it },
                     modifier = Modifier.align(Alignment.BottomCenter),

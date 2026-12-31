@@ -225,6 +225,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         controller = viewModel.browserController,
                         settings = viewModel.settings,
                         pageTranslator = viewModel.pageTranslatorController,
+                        translationSessions = viewModel.translationSessions,
                         snackbarHostState = snackbarHostState,
                         onOpenTabPribadi = { viewModel.browserController.openTab(isPrivate = true) },
                         onOpenSettings = { navigateTo("pengaturan") },

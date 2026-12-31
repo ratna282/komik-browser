@@ -21,6 +21,11 @@ data class BrowserSettings(
     val autoHideToolbar: Boolean = true,
     val autoTranslatePages: Boolean = false,
     val internalDnsEnabled: Boolean = false,
+    val translationMode: String = "TEXT",
+    val translationVisibleOnly: Boolean = true,
+    val readerTheme: String = "default",
+    val readerZoom: Int = 100,
+    val imageConcurrency: Int = 2,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
@@ -52,6 +57,11 @@ class AppSettingsStore(private val store: KeyValueStore) {
         .put("autoHideToolbar", settings.autoHideToolbar)
         .put("autoTranslatePages", settings.autoTranslatePages)
         .put("internalDnsEnabled", settings.internalDnsEnabled)
+        .put("translationMode", settings.translationMode)
+        .put("translationVisibleOnly", settings.translationVisibleOnly)
+        .put("readerTheme", settings.readerTheme)
+        .put("readerZoom", settings.readerZoom)
+        .put("imageConcurrency", settings.imageConcurrency)
 
     private fun decode(json: JSONObject): BrowserSettings {
         val defaults = BrowserSettings()
@@ -80,6 +90,11 @@ class AppSettingsStore(private val store: KeyValueStore) {
             autoHideToolbar = json.optBoolean("autoHideToolbar", defaults.autoHideToolbar),
             autoTranslatePages = json.optBoolean("autoTranslatePages", defaults.autoTranslatePages),
             internalDnsEnabled = json.optBoolean("internalDnsEnabled", defaults.internalDnsEnabled),
+            translationMode = json.stringOr("translationMode", defaults.translationMode),
+            translationVisibleOnly = json.optBoolean("translationVisibleOnly", defaults.translationVisibleOnly),
+            readerTheme = json.stringOr("readerTheme", defaults.readerTheme),
+            readerZoom = json.optInt("readerZoom", defaults.readerZoom),
+            imageConcurrency = json.optInt("imageConcurrency", defaults.imageConcurrency).coerceIn(1, 2),
         )
     }
 
