@@ -1,10 +1,10 @@
 package com.rafiramadhan.komikbrowser.ui
 
-import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 import org.junit.Rule
@@ -15,7 +15,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BrowserShellTest {
     @get:Rule val compose = createComposeRule()
@@ -25,21 +25,23 @@ class BrowserShellTest {
         compose.setContent { KomikBrowserTheme { KomikBrowserApp(viewModel = vm) } }
     }
 
-    @Test fun bottomNavShowsFourMenuItems() {
+    @Test fun chromeShellHasSingleTopBarWithoutBottomNavigation() {
         launchApp()
-        listOf(
-            "nav-browser" to "Beranda",
-            "nav-downloads" to "Unduhan",
-            "nav-history" to "Riwayat",
-            "nav-settings" to "Pengaturan",
-        ).forEach { (tag, label) ->
-            compose.onNodeWithTag(tag).assertTextEquals(label)
+        compose.onNodeWithTag("nav-home").assertExists()
+        compose.onNodeWithTag("url-input").assertExists()
+        compose.onNodeWithTag("tab-count-button").assertExists()
+        compose.onNodeWithTag("menu-button").assertExists()
+        // Bottom navigation ala lama sudah dihapus.
+        listOf("nav-browser", "nav-downloads", "nav-history", "nav-settings").forEach { tag ->
+            compose.onNodeWithTag(tag).assertDoesNotExist()
         }
     }
 
-    @Test fun settingsNavShowsSettingsScreen() {
+    @Test fun overflowMenuSettingsShowsSettingsScreen() {
         launchApp()
-        compose.onNodeWithTag("nav-settings").performClick()
+        compose.onNodeWithTag("menu-button").performClick()
+        compose.onNodeWithTag("menu-settings").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Mesin pencari").assertExists()
     }
 }

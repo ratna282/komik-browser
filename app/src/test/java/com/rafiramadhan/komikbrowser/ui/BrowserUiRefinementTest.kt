@@ -1,7 +1,9 @@
 package com.rafiramadhan.komikbrowser.ui
 
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -36,23 +38,27 @@ class BrowserUiRefinementTest {
         assertEquals("komik indo", compactAddress("komik indo"))
     }
 
-    @Test fun toolbarKeepsQuickNavigationAndOpensNewTab() {
+    @Test fun toolbarHasSingleChromeRowAndHomeOpensNewTab() {
         val vm = launch()
+        compose.onNodeWithTag("nav-home").assertExists()
         compose.onNodeWithTag("url-input").assertExists()
-        compose.onNodeWithTag("nav-back").assertExists()
-        compose.onNodeWithTag("nav-forward").assertExists()
-        compose.onNodeWithTag("bookmark-button").assertExists()
-        compose.onNodeWithTag("reading-mode-button").assertExists()
         compose.onNodeWithTag("tab-count-button").assertExists()
         compose.onNodeWithTag("menu-button").assertExists()
+        // Baris aksi kedua lama sudah dihapus dari layar.
+        listOf("nav-back", "nav-forward", "bookmark-button", "reading-mode-button", "nav-new-tab").forEach { tag ->
+            compose.onNodeWithTag(tag).assertDoesNotExist()
+        }
 
-        compose.onNodeWithTag("nav-new-tab").performClick()
+        compose.onNodeWithTag("nav-home").performClick()
         compose.waitForIdle()
         assertEquals(2, vm.browserController.tabs.value.tabs.size)
     }
 
-    @Test fun tabStripAddButtonOpensTabAndHonorsSetting() {
+    @Test fun tabStripIsOffByDefaultOnPhonesAndHonorsSetting() {
         val vm = launch()
+        compose.onNodeWithTag("tab-strip-add").assertDoesNotExist()
+        compose.runOnIdle { vm.updateSettings(vm.settings.copy(showTabStrip = true)) }
+        compose.waitForIdle()
         compose.onNodeWithTag("tab-strip-add").assertExists()
         compose.onNodeWithTag("tab-strip-add").performClick()
         compose.waitForIdle()
@@ -63,20 +69,19 @@ class BrowserUiRefinementTest {
         compose.onNodeWithTag("tab-strip-add").assertDoesNotExist()
     }
 
-    @Test fun readingModeHidesChromeAndExitPillRestoresIt() {
+    @Test fun readingModeHidesChromeAndShowBarPillRestoresIt() {
         launch()
         compose.onNodeWithTag("menu-button").performClick()
         compose.onNodeWithTag("menu-reading-mode").performClick()
         compose.waitForIdle()
 
         compose.onNodeWithTag("url-input").assertDoesNotExist()
-        compose.onNodeWithTag("tab-strip-add").assertDoesNotExist()
         compose.onNodeWithTag("exit-reading-mode").assertExists()
+        compose.onNodeWithText("Tampilkan bar").assertExists()
         compose.onNodeWithTag("exit-reading-mode").performClick()
         compose.waitForIdle()
 
         compose.onNodeWithTag("url-input").assertExists()
-        compose.onNodeWithTag("tab-strip-add").assertExists()
     }
 
     @Test fun findBarAcceptsQueryClearsAndCloses() {
@@ -94,45 +99,42 @@ class BrowserUiRefinementTest {
         compose.onNodeWithTag("find-input").assertDoesNotExist()
     }
 
-    @Test fun overflowMenuShowsQuickActionsAndDistinctSettingsLabels() {
+    @Test fun overflowMenuShowsChromeQuickStripAndVerticalItems() {
         launch()
         compose.onNodeWithTag("menu-button").performClick()
         compose.waitForIdle()
         listOf(
-            "menu-quick-bookmark",
-            "menu-share",
-            "menu-copy-link",
-            "menu-quick-reload",
-            "menu-quick-find",
-            "menu-settings",
-            "menu-browser-settings",
-            "menu-translator",
-            "menu-find-in-page",
-            "menu-reading-mode",
-            "menu-desktop-mode",
-            "menu-toggle-adblock",
-            "menu-adblock-status",
-            "menu-adblock-pause-site",
-            "menu-adblock-log",
-            "menu-adblock-settings",
-            "menu-proxy-settings",
-            "menu-bookmarks",
+            "nav-back",
+            "nav-forward",
+            "bookmark-button",
+            "nav-reload-stop",
+            "menu-new-tab",
             "menu-private-tab",
+            "menu-translator",
+            "menu-adblock-settings",
             "menu-history",
             "menu-downloads",
+            "menu-bookmarks",
+            "menu-share",
+            "menu-copy-link",
+            "menu-find-in-page",
+            "menu-desktop-mode",
+            "menu-reading-mode",
+            "menu-settings",
         ).forEach { tag -> compose.onNodeWithTag(tag).assertExists() }
-        compose.onNodeWithText("Pengaturan Aplikasi").assertExists()
-        compose.onNodeWithText("Pengaturan Browser").assertExists()
+        compose.onNodeWithText("Blokir Iklan & Pelacak (0 diblokir)").assertExists()
     }
 
-    @Test fun tabSwitcherSegmentsAndCloseAllPrivateAskForConfirmation() {
+    @Test fun tabSwitcherGridSegmentsAndCloseAllPrivateAskForConfirmation() {
         val vm = launch()
         compose.onNodeWithTag("tab-count-button").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("tab-switcher").assertExists()
+        compose.onNodeWithTag("tab-grid").assertExists()
         compose.onNodeWithText("Tab Normal (1)").assertExists()
-        compose.onNodeWithText("Tab Pribadi (0)").assertExists()
+        compose.onNodeWithText("Tab Samaran (0)").assertExists()
 
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("new-private-tab").performClick()
         compose.waitForIdle()
         assertEquals(2, vm.browserController.tabs.value.tabs.size)
@@ -140,8 +142,9 @@ class BrowserUiRefinementTest {
         compose.onNodeWithTag("tab-count-button").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Tab Normal (1)").assertExists()
-        compose.onNodeWithText("Tab Pribadi (1)").assertExists()
+        compose.onNodeWithText("Tab Samaran (1)").assertExists()
 
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("tab-close-all-private").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("confirm-dialog").assertExists()
@@ -149,6 +152,7 @@ class BrowserUiRefinementTest {
         compose.waitForIdle()
         assertEquals(2, vm.browserController.tabs.value.tabs.size)
 
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("tab-close-all-private").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("confirm-action").performClick()
@@ -158,7 +162,7 @@ class BrowserUiRefinementTest {
         assertFalse(remaining.any { it.isPrivate })
     }
 
-    @Test fun newTabHomeShowsQuickActionsSpeedDialAndRecentCard() {
+    @Test fun newTabHomeShowsMinimalSearch2x4TilesAndRecentList() {
         val vm = launch()
         compose.runOnIdle {
             repeat(8) { index ->
@@ -170,19 +174,19 @@ class BrowserUiRefinementTest {
             vm.refreshHistory()
         }
         compose.waitForIdle()
+        compose.onNodeWithTag("new-tab-content").assertExists()
         compose.onNodeWithTag("home-search-input").assertExists()
         compose.onNodeWithTag("home-search-go").assertExists()
         compose.onNodeWithTag("txt-open-button").assertExists()
-        compose.onNodeWithTag("home-quick-bookmarks").assertExists()
-        compose.onNodeWithTag("home-quick-history").assertExists()
-        compose.onNodeWithTag("home-quick-downloads").assertExists()
-        repeat(8) { index -> compose.onNodeWithTag("home-bookmark-$index").assertExists() }
+        // Grid 2x4: hanya 7 bookmark teratas + "Buka .txt".
+        repeat(7) { index -> compose.onNodeWithTag("home-bookmark-$index").assertExists() }
+        compose.onNodeWithTag("home-bookmark-7").assertDoesNotExist()
         repeat(5) { index -> compose.onNodeWithTag("home-history-$index").assertExists() }
-        compose.onNodeWithTag("home-history-all", useUnmergedTree = true).assertExists()
+        compose.onNodeWithText("Lanjutkan / Terbaru").assertExists()
 
         compose.onNodeWithTag("home-quick-history").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Riwayat 4").assertExists()
+        compose.onAllNodesWithText("Riwayat 4").onFirst().assertExists()
     }
 
     @Test fun tabSwitcherNewTabButtonOpensTabAndShowsActiveBadge() {

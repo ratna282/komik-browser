@@ -31,7 +31,7 @@ data class BrowserSettings(
     val skipLikelyNonComic: Boolean = true,
     val themeMode: String = "system",
     val dynamicColor: Boolean = false,
-    val showTabStrip: Boolean = true,
+    val showTabStrip: Boolean = false,
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {

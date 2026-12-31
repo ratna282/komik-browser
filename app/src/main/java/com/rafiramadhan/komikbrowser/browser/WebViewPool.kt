@@ -2,6 +2,8 @@ package com.rafiramadhan.komikbrowser.browser
 
 class WebViewPool<T : Any>(
     val maxSize: Int = 3,
+    /** Tab yang dilindungi (mis. sedang menerjemahkan) tidak boleh di-evict. */
+    private val protectedPredicate: (String) -> Boolean = { false },
     private val onEvict: (String, T) -> Unit = { _, _ -> },
 ) {
     private val entries = LinkedHashMap<String, T>()
@@ -21,10 +23,9 @@ class WebViewPool<T : Any>(
         entries.remove(id)
         entries[id] = value
         while (entries.size > maxSize) {
-            val eldest = entries.entries.iterator()
-            val entry = eldest.next()
-            eldest.remove()
-            onEvict(entry.key, entry.value)
+            val victim = entries.entries.firstOrNull { !protectedPredicate(it.key) } ?: break
+            entries.remove(victim.key)
+            onEvict(victim.key, victim.value)
         }
     }
 

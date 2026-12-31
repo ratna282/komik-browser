@@ -7,6 +7,8 @@ class TabTranslationSession(
 ) {
     @Volatile var lastUrl: String? = null
     @Volatile var lastCollectTabId: String? = null
+    /** True bila hasil terjemahan selesai di latar dan menunggu DOM tab ini siap. */
+    @Volatile var pendingDomApply: Boolean = false
 }
 
 /**
@@ -60,6 +62,20 @@ class TranslationSessionManager(
         removed.controller.close()
         if (activeTabId == tabId) activeTabId = null
     }
+
+    /** True bila tab masih memiliki job terjemahan teks/gambar yang berjalan. */
+    @Synchronized
+    fun isTranslating(tabId: String): Boolean {
+        val session = sessions[tabId] ?: return false
+        val state = session.controller.state.value
+        return state.isLoading || state.imageBatchRunning
+    }
+
+    @Synchronized
+    fun translatingTabIds(): Set<String> = sessions.values.filter { session ->
+        val state = session.controller.state.value
+        state.isLoading || state.imageBatchRunning
+    }.map { it.tabId }.toSet()
 
     @Synchronized
     fun activeTabId(): String? = activeTabId

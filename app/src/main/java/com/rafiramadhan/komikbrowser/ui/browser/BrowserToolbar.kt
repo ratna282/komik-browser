@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,16 +25,10 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.BookmarkBorder
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Tab
@@ -56,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
@@ -112,6 +108,11 @@ fun BrowserToolbar(
     recentHistory: List<HistoryEntry> = emptyList(),
     onNewTab: () -> Unit = {},
     onReadingMode: () -> Unit = {},
+    adblockBlockedCount: Int = 0,
+    onPauseSite: () -> Unit = onToggleSiteWhitelist,
+    translatingTabCount: Int = 0,
+    onPreviousTab: () -> Unit = {},
+    onNextTab: () -> Unit = {},
     menuContent: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -134,7 +135,8 @@ fun BrowserToolbar(
     }
 
     val displayedAddress = if (focused) address else compactAddress(address)
-    val leadingShield = !focused && adblockEnabled && siteHost != null
+    val siteIsHttp = address.startsWith("http://", ignoreCase = true) || address.startsWith("https://", ignoreCase = true)
+    val leadingShield = !focused && adblockEnabled && siteHost != null && siteIsHttp
     val suggestions = remember(address, focused, bookmarks, recentHistory) {
         if (!focused) {
             emptyList()
@@ -154,9 +156,24 @@ fun BrowserToolbar(
 
     Column(modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                // Gestur ala Chrome: geser kiri/kanan pada top bar untuk pindah tab.
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures { _, dragAmount ->
+                        if (dragAmount > 48f) onNextTab()
+                        else if (dragAmount < -48f) onPreviousTab()
+                    }
+                }
+                .padding(horizontal = 4.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            IconButton(
+                onClick = onNewTab,
+                modifier = Modifier.size(48.dp).testTag("nav-home"),
+            ) {
+                Icon(Icons.Default.Home, contentDescription = "Tab baru")
+            }
             BasicTextField(
                 value = displayedAddress,
                 onValueChange = onAddressChange,
@@ -183,11 +200,11 @@ fun BrowserToolbar(
                             .fillMaxWidth()
                             .height(48.dp)
                             .background(
-                                MaterialTheme.colorScheme.surfaceContainerHigh,
+                                MaterialTheme.colorScheme.surfaceContainerHighest,
                                 CircleShape,
                             )
                             .border(
-                                width = 1.dp,
+                                width = if (focused) 1.5.dp else 0.dp,
                                 color = if (focused) {
                                     MaterialTheme.colorScheme.primary
                                 } else {
@@ -206,7 +223,7 @@ fun BrowserToolbar(
                                 ) {
                                     Icon(
                                         Icons.Default.Security,
-                                        contentDescription = "Status adblock situs",
+                                        contentDescription = "Info & proteksi situs",
                                         tint = if (siteWhitelisted) {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
@@ -225,10 +242,16 @@ fun BrowserToolbar(
                                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                                     )
                                     Text(
+                                        "Info & Proteksi Situs",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 16.dp),
+                                    )
+                                    Text(
                                         if (siteWhitelisted) {
                                             "Situs ini diizinkan menampilkan iklan."
                                         } else {
-                                            "Iklan diblokir di situs ini."
+                                            "Iklan diblokir di situs ini: $adblockBlockedCount request."
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -239,20 +262,20 @@ fun BrowserToolbar(
                                         text = {
                                             Text(
                                                 if (siteWhitelisted) {
-                                                    "Blokir iklan di situs ini"
+                                                    "Aktifkan blokir di situs ini"
                                                 } else {
-                                                    "Izinkan situs ini"
+                                                    "Jeda Blokir Situs Ini"
                                                 },
                                             )
                                         },
                                         onClick = {
                                             siteMenuOpen = false
-                                            onToggleSiteWhitelist()
+                                            if (siteWhitelisted) onToggleSiteWhitelist() else onPauseSite()
                                         },
                                         modifier = Modifier.testTag("omnibox-site-toggle"),
                                     )
                                     DropdownMenuItem(
-                                        text = { Text("Buka Adblock & DNS") },
+                                        text = { Text("Blokir Iklan & Pelacak") },
                                         onClick = {
                                             siteMenuOpen = false
                                             onOpenAdblockSettings()
@@ -262,7 +285,7 @@ fun BrowserToolbar(
                                 }
                             }
                         } else {
-                            Box(Modifier.size(40.dp), contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(36.dp), contentAlignment = Alignment.Center) {
                                 when {
                                     focused && address.isBlank() -> Icon(
                                         Icons.Default.Search,
@@ -291,10 +314,11 @@ fun BrowserToolbar(
                         ) {
                             if (displayedAddress.isEmpty()) {
                                 Text(
-                                    "Cari atau alamat",
+                                    "Telusuri atau ketik alamat",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                 )
                             }
                             innerTextField()
@@ -309,25 +333,6 @@ fun BrowserToolbar(
                                     contentDescription = "Hapus alamat",
                                     modifier = Modifier.size(20.dp),
                                 )
-                            }
-                        } else {
-                            IconButton(
-                                onClick = onReloadOrStop,
-                                modifier = Modifier.size(48.dp).testTag("nav-reload-stop"),
-                            ) {
-                                if (loading) {
-                                    Icon(
-                                        Icons.Default.Close,
-                                        contentDescription = "Hentikan",
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                } else {
-                                    Icon(
-                                        Icons.Default.Refresh,
-                                        contentDescription = "Muat ulang",
-                                        modifier = Modifier.size(20.dp),
-                                    )
-                                }
                             }
                         }
                     }
@@ -348,6 +353,16 @@ fun BrowserToolbar(
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(top = 6.dp),
                     )
+                    if (translatingTabCount > 0) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(top = 8.dp, end = 6.dp)
+                                .size(7.dp)
+                                .background(MaterialTheme.colorScheme.primary, CircleShape)
+                                .testTag("tab-translation-indicator"),
+                        )
+                    }
                 }
             }
             Box {
@@ -387,10 +402,7 @@ fun BrowserToolbar(
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    "Tempel & Buka",
-                                    style = MaterialTheme.typography.labelLarge,
-                                )
+                                Text("Tempel & Buka", style = MaterialTheme.typography.labelLarge)
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     clipboardText,
@@ -433,47 +445,6 @@ fun BrowserToolbar(
                         }
                     }
                 }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth().height(48.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = onBackClick,
-                enabled = canGoBack,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("nav-back"),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Halaman sebelumnya")
-            }
-            IconButton(
-                onClick = onForwardClick,
-                enabled = canGoForward,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("nav-forward"),
-            ) {
-                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Halaman berikutnya")
-            }
-            IconButton(
-                onClick = onBookmarkClick,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("bookmark-button"),
-            ) {
-                Icon(
-                    if (bookmarked) Icons.Default.Bookmark else Icons.Default.BookmarkBorder,
-                    contentDescription = "Bookmark",
-                )
-            }
-            IconButton(
-                onClick = onReadingMode,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("reading-mode-button"),
-            ) {
-                Icon(Icons.Default.MenuBook, contentDescription = "Mode baca layar penuh")
-            }
-            IconButton(
-                onClick = onNewTab,
-                modifier = Modifier.weight(1f).height(48.dp).testTag("nav-new-tab"),
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Tab baru")
             }
         }
 

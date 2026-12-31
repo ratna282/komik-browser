@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
+import android.view.MotionEvent
 import android.webkit.RenderProcessGoneDetail
 import android.view.View
 import android.view.ViewGroup
@@ -53,6 +54,9 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkBorder
@@ -396,7 +400,10 @@ fun BrowserScreen(
 
     fun evictWebViews(activeId: String?) {
         while (webViews.size > MAX_LIVE_WEBVIEWS) {
-            val victim = recentOrder.firstOrNull { it != activeId && webViews.containsKey(it) } ?: break
+            // WebView tab yang sedang menerjemahkan tidak boleh ditutup di tengah jalan.
+            val victim = recentOrder.firstOrNull {
+                it != activeId && webViews.containsKey(it) && translationSessions?.isTranslating(it) != true
+            } ?: break
             val view = webViews[victim] ?: break
             scrollPositions[victim]?.let { controller.setScrollY(victim, it) }
             runCatching {
@@ -891,6 +898,24 @@ fun BrowserScreen(
         view.settings.setSupportMultipleWindows(true)
         view.settings.javaScriptCanOpenWindowsAutomatically = false
         applyDesktopSettings(view, settings.desktopMode)
+        // Pull-to-refresh ala Chrome: hanya saat sudah di puncak halaman dan ditarik jauh ke bawah.
+        var pullStartY = 0f
+        var pullTriggered = false
+        view.setOnTouchListener { v, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    pullStartY = event.y
+                    pullTriggered = false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (!pullTriggered && v.scrollY <= 0 && !v.canScrollVertically(-1) && event.y - pullStartY > 220f) {
+                        pullTriggered = true
+                        reloadOrStopActive()
+                    }
+                }
+            }
+            false
+        }
         view.setFindListener { activeMatchOrdinal, numberOfMatches, isDoneCounting ->
             if (isDoneCounting) {
                 findState = FindInPageModel.updateResult(findState, activeMatchOrdinal, numberOfMatches)
@@ -1304,6 +1329,16 @@ fun BrowserScreen(
         return view
     }
 
+    fun switchTabByOffset(offset: Int) {
+        val list = controller.tabs.value.tabs
+        if (list.size < 2) return
+        val idx = list.indexOfFirst { it.id == controller.tabs.value.activeTabId }
+        if (idx < 0) return
+        controller.selectTab(list[(idx + offset + list.size) % list.size].id)
+    }
+
+    val translatingTabIds: Set<String> = translationSessions?.translatingTabIds().orEmpty()
+
     Column(Modifier.fillMaxSize()) {
         AnimatedVisibility(visible = settings.showTabStrip && toolbarVisible && !readingMode) {
             LazyRow(
@@ -1352,7 +1387,7 @@ fun BrowserScreen(
                 onBookmarkClick = { toggleBookmarkActive() },
                 onTabsClick = { showTabs = true },
                 siteHost = hostOf(activeTab?.url),
-                adblockEnabled = adblockState.config.enabled,
+                adblockEnabled = adblockState.config.adblockEnabled,
                 siteWhitelisted = hostOf(activeTab?.url)?.let { host -> adblock?.isWhitelisted(host) } == true,
                 onToggleSiteWhitelist = {
                     hostOf(activeTab?.url)?.let { host -> adblock?.toggleSiteWhitelist(host) }
@@ -1366,11 +1401,31 @@ fun BrowserScreen(
                     menuOpen = false
                     readingMode = true
                 },
+                adblockBlockedCount = adblockState.blockedCount,
+                onPauseSite = {
+                    hostOf(activeTab?.url)?.let { host -> adblock?.toggleSiteWhitelist(host) }
+                },
+                translatingTabCount = translatingTabIds.size,
+                onPreviousTab = { switchTabByOffset(-1) },
+                onNextTab = { switchTabByOffset(1) },
             ) {
+                // Strip ikon cepat ala Chrome di baris paling atas menu overflow.
                 Row(
                     modifier = Modifier.padding(horizontal = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
+                    MenuQuickAction(
+                        icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        label = "Kembali",
+                        tag = "nav-back",
+                        onClick = { menuOpen = false; activeWebView()?.goBack() },
+                    )
+                    MenuQuickAction(
+                        icon = Icons.AutoMirrored.Filled.ArrowForward,
+                        label = "Maju",
+                        tag = "nav-forward",
+                        onClick = { menuOpen = false; activeWebView()?.goForward() },
+                    )
                     MenuQuickAction(
                         icon = if (activeTab?.url?.let { url -> bookmarks.any { it.url == url } } == true) {
                             Icons.Default.Bookmark
@@ -1378,58 +1433,40 @@ fun BrowserScreen(
                             Icons.Default.BookmarkBorder
                         },
                         label = "Bookmark",
-                        tag = "menu-quick-bookmark",
+                        tag = "bookmark-button",
                         onClick = {
                             menuOpen = false
                             toggleBookmarkActive()
                         },
                     )
                     MenuQuickAction(
-                        icon = Icons.Default.Share,
-                        label = "Bagikan",
-                        tag = "menu-share",
-                        onClick = {
-                            menuOpen = false
-                            shareActiveTab()
-                        },
+                        icon = Icons.Default.Info,
+                        label = "Info situs",
+                        tag = "menu-site-info",
+                        onClick = { menuOpen = false; onOpenAdblockDns() },
                     )
                     MenuQuickAction(
-                        icon = Icons.Default.ContentCopy,
-                        label = "Salin",
-                        tag = "menu-copy-link",
-                        onClick = {
-                            menuOpen = false
-                            copyActiveLink()
-                        },
-                    )
-                    MenuQuickAction(
-                        icon = Icons.Default.Refresh,
-                        label = "Muat ulang",
-                        tag = "menu-quick-reload",
+                        icon = if (activeTab?.isLoading == true) Icons.Default.Close else Icons.Default.Refresh,
+                        label = if (activeTab?.isLoading == true) "Berhenti" else "Muat ulang",
+                        tag = "nav-reload-stop",
                         onClick = {
                             menuOpen = false
                             reloadOrStopActive()
                         },
                     )
-                    MenuQuickAction(
-                        icon = Icons.Default.Search,
-                        label = "Cari",
-                        tag = "menu-quick-find",
-                        onClick = { openFindBar() },
-                    )
                 }
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    text = { Text("Pengaturan Aplikasi") },
-                    onClick = { menuOpen = false; onOpenSettings() },
-                    modifier = Modifier.testTag("menu-settings"),
+                    leadingIcon = { Icon(Icons.Default.Add, contentDescription = null) },
+                    text = { Text("Tab baru") },
+                    onClick = { menuOpen = false; controller.openTab() },
+                    modifier = Modifier.testTag("menu-new-tab"),
                 )
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
-                    text = { Text("Pengaturan Browser") },
-                    onClick = { menuOpen = false; onOpenBrowserSettings() },
-                    modifier = Modifier.testTag("menu-browser-settings"),
+                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
+                    text = { Text("Tab samaran baru") },
+                    onClick = { menuOpen = false; onOpenTabPribadi() },
+                    modifier = Modifier.testTag("menu-private-tab"),
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
@@ -1439,21 +1476,49 @@ fun BrowserScreen(
                     modifier = Modifier.testTag("menu-translator"),
                 )
                 DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
+                    text = { Text("Blokir Iklan & Pelacak (${adblockState.blockedCount} diblokir)") },
+                    onClick = { menuOpen = false; onOpenAdblockDns() },
+                    modifier = Modifier.testTag("menu-adblock-settings"),
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                    text = { Text("Riwayat") },
+                    onClick = { menuOpen = false; onOpenHistory() },
+                    modifier = Modifier.testTag("menu-history"),
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
+                    text = { Text("Unduhan") },
+                    onClick = { menuOpen = false; onOpenDownloads() },
+                    modifier = Modifier.testTag("menu-downloads"),
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
+                    text = { Text("Bookmark") },
+                    onClick = { menuOpen = false; onOpenBookmarks() },
+                    modifier = Modifier.testTag("menu-bookmarks"),
+                )
+                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.Share, contentDescription = null) },
+                    text = { Text("Bagikan") },
+                    onClick = { menuOpen = false; shareActiveTab() },
+                    modifier = Modifier.testTag("menu-share"),
+                )
+                DropdownMenuItem(
+                    leadingIcon = { Icon(Icons.Default.ContentCopy, contentDescription = null) },
+                    text = { Text("Salin tautan") },
+                    onClick = { menuOpen = false; copyActiveLink() },
+                    modifier = Modifier.testTag("menu-copy-link"),
+                )
+                DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     text = { Text("Cari di halaman") },
                     onClick = { openFindBar() },
                     modifier = Modifier.testTag("menu-find-in-page"),
                 )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
-                    text = { Text("Layar penuh baca") },
-                    onClick = {
-                        menuOpen = false
-                        readingMode = true
-                    },
-                    modifier = Modifier.testTag("menu-reading-mode"),
-                )
-                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
                     leadingIcon = { Icon(Icons.Default.DesktopWindows, contentDescription = null) },
                     text = { Text("Situs desktop") },
@@ -1472,83 +1537,26 @@ fun BrowserScreen(
                     modifier = Modifier.testTag("menu-desktop-mode"),
                 )
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    text = { Text("Adblock situs ini") },
-                    trailingIcon = {
-                        val host = hostOf(activeTab?.url)
-                        val allowed = host != null && adblock?.isWhitelisted(host) == true
-                        Switch(
-                            checked = if (host != null) !allowed else adblockState.config.enabled,
-                            onCheckedChange = null,
-                        )
-                    },
+                    leadingIcon = { Icon(Icons.Default.MenuBook, contentDescription = null) },
+                    text = { Text("Layar penuh baca") },
                     onClick = {
                         menuOpen = false
-                        hostOf(activeTab?.url)?.let { host -> adblock?.toggleSiteWhitelist(host) }
+                        readingMode = true
                     },
-                    modifier = Modifier.testTag("menu-toggle-adblock"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    text = { Text("Adblock: ${adblockState.blockedCount} diblokir") },
-                    onClick = { menuOpen = false; onOpenAdblockDns() },
-                    modifier = Modifier.testTag("menu-adblock-status"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    text = { Text("Jeda situs ini") },
-                    onClick = {
-                        menuOpen = false
-                        val controller = adblock
-                        val host = hostOf(activeTab?.url)
-                        if (controller != null && host != null && !controller.isWhitelisted(host)) {
-                            controller.toggleSiteWhitelist(host)
-                        }
-                    },
-                    modifier = Modifier.testTag("menu-adblock-pause-site"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
-                    text = { Text("Log Blokir") },
-                    onClick = { menuOpen = false; onOpenAdblockDns() },
-                    modifier = Modifier.testTag("menu-adblock-log"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    text = { Text("Pengaturan Adblock & DNS") },
-                    onClick = { menuOpen = false; onOpenAdblockDns() },
-                    modifier = Modifier.testTag("menu-adblock-settings"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Security, contentDescription = null) },
-                    text = { Text("Pengaturan Proxy") },
-                    onClick = { menuOpen = false; onOpenProxy() },
-                    modifier = Modifier.testTag("menu-proxy-settings"),
+                    modifier = Modifier.testTag("menu-reading-mode"),
                 )
                 HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Bookmark, contentDescription = null) },
-                    text = { Text("Bookmark") },
-                    onClick = { menuOpen = false; onOpenBookmarks() },
-                    modifier = Modifier.testTag("menu-bookmarks"),
+                    leadingIcon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    text = { Text("Pengaturan") },
+                    onClick = { menuOpen = false; onOpenSettings() },
+                    modifier = Modifier.testTag("menu-settings"),
                 )
                 DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                    text = { Text("Tab pribadi baru") },
-                    onClick = { menuOpen = false; onOpenTabPribadi() },
-                    modifier = Modifier.testTag("menu-private-tab"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
-                    text = { Text("Riwayat") },
-                    onClick = { menuOpen = false; onOpenHistory() },
-                    modifier = Modifier.testTag("menu-history"),
-                )
-                DropdownMenuItem(
-                    leadingIcon = { Icon(Icons.Default.Download, contentDescription = null) },
-                    text = { Text("Unduhan") },
-                    onClick = { menuOpen = false; onOpenDownloads() },
-                    modifier = Modifier.testTag("menu-downloads"),
+                    leadingIcon = { Icon(Icons.Default.Tune, contentDescription = null) },
+                    text = { Text("Pengaturan Browser") },
+                    onClick = { menuOpen = false; onOpenBrowserSettings() },
+                    modifier = Modifier.testTag("menu-browser-settings"),
                 )
             }
         }
@@ -1914,6 +1922,12 @@ fun BrowserScreen(
                 showTabs = false
             },
             onDismiss = { showTabs = false },
+            translatingTabIds = translatingTabIds,
+            onCloseAll = {
+                val allIds = controller.tabs.value.tabs.map { it.id }
+                allIds.forEach { id -> closeTabWithUndo(id) }
+                showTabs = false
+            },
         )
     }
 

@@ -26,6 +26,8 @@ import com.rafiramadhan.komikbrowser.browser.HistoryEntry
 import com.rafiramadhan.komikbrowser.browser.HistoryStore
 import com.rafiramadhan.komikbrowser.browser.TabManager
 import com.rafiramadhan.komikbrowser.browser.TabStateCodec
+import com.rafiramadhan.komikbrowser.browser.WebViewPool
+import android.webkit.WebView
 import com.rafiramadhan.komikbrowser.proxy.AndroidWebViewProxySink
 import com.rafiramadhan.komikbrowser.proxy.BrowserProxyController
 import com.rafiramadhan.komikbrowser.proxy.ProxySettings
@@ -125,6 +127,19 @@ class AppViewModel(
     }
     val pageTranslatorController: PageTranslationController
         get() = translationSessions.sessionFor(null).controller
+
+    /**
+     * Pool WebView dimiliki ViewModel agar tidak ikut hancur saat route UI berubah.
+     * Tab yang sedang menerjemahkan dilindungi dari eviction.
+     */
+    val webViewPool = WebViewPool<WebView>(
+        maxSize = 3,
+        onEvict = { _, view ->
+            runCatching { (view.parent as? android.view.ViewGroup)?.removeView(view) }
+            runCatching { view.destroy() }
+        },
+        protectedPredicate = { tabId -> translationSessions.isTranslating(tabId) },
+    )
     fun start() {
         val saved = TabStateCodec.decode(store.getString(TABS_V2_KEY))
         if (saved.isNotEmpty()) {
@@ -173,6 +188,7 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        webViewPool.clear()
         translationSessions.closeAll()
         dnsAdblockController.close()
         proxyController.close()

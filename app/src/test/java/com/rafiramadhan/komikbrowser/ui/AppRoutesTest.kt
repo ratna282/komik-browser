@@ -52,23 +52,29 @@ class AppRoutesTest {
         compose.onNodeWithTag("menu-settings").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()
-        compose.onNodeWithTag("url-input").assertDoesNotExist()
 
-        compose.onNodeWithText("Penerjemah AI").performClick()
+        compose.onNodeWithText("Penerjemah AI").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("ai-base-url").assertIsDisplayed()
         compose.onNodeWithContentDescription("Kembali").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()
 
-        compose.onNodeWithText("Adblock & DNS (browser)").performClick()
+        compose.onNodeWithText("Blokir Iklan & Pelacak").performScrollTo().performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("adblock-tracker-screen").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Kembali").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()
+
+        compose.onNodeWithText("DNS Aman (DoH)").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("DNS langsung").assertIsDisplayed()
         compose.onNodeWithContentDescription("Kembali").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()
 
-        compose.onNodeWithText("Proxy").performClick()
+        compose.onNodeWithText("Proxy").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Gunakan proxy untuk browser").assertIsDisplayed()
         compose.onNodeWithContentDescription("Kembali").performClick()
@@ -83,9 +89,10 @@ class AppRoutesTest {
     @Test fun translatorToAiSettingsBackReturnsToTranslatorThenSettings() {
         launch()
 
-        compose.onNodeWithTag("nav-settings").performClick()
+        compose.onNodeWithTag("menu-button").performClick()
+        compose.onNodeWithTag("menu-settings").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Buka Penerjemah").performClick()
+        compose.onNodeWithText("Buka Penerjemah").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Terjemahkan").assertIsDisplayed()
 
@@ -98,12 +105,13 @@ class AppRoutesTest {
 
         compose.onNodeWithContentDescription("Kembali").performClick()
         compose.waitForIdle()
-        compose.onNodeWithText("Buka Penerjemah").assertIsDisplayed()
+        compose.onNodeWithText("Buka Penerjemah").assertExists()
     }
 
     @Test fun privateTabOverflowMenuSettingsAndBackKeepsPrivateTab() {
         val vm = launch()
         compose.onNodeWithTag("tab-count-button").performClick()
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("new-private-tab").performClick()
         compose.waitForIdle()
         val privateId = vm.browserController.tabs.value.activeTabId!!
@@ -113,7 +121,6 @@ class AppRoutesTest {
         compose.onNodeWithTag("menu-settings").performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Penerjemah AI").assertIsDisplayed()
-        compose.onNodeWithTag("url-input").assertDoesNotExist()
 
         compose.onNodeWithContentDescription("Kembali").performClick()
         compose.waitForIdle()

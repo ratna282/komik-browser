@@ -155,6 +155,8 @@ class Task7UiTest {
                 SettingsScreen(
                     settings = BrowserSettings(dohUrl = "https://cloudflare-dns.com/dns-query", adblockEnabled = true),
                     onSearchEngineChange = {},
+                    adblockEnabled = true,
+                    dnsEnabled = true,
                 )
             }
         }

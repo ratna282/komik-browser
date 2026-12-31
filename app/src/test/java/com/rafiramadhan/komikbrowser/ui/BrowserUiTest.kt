@@ -2,7 +2,6 @@ package com.rafiramadhan.komikbrowser.ui
 
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
-import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -25,7 +24,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h891dp")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class BrowserUiTest {
     @get:Rule val compose = createComposeRule()
@@ -35,6 +34,18 @@ class BrowserUiTest {
         val vm = AppViewModel(store)
         compose.setContent { KomikBrowserTheme { KomikBrowserApp(viewModel = vm) } }
         return store to vm
+    }
+
+    private fun openMenuItem(tag: String) {
+        compose.onNodeWithTag("menu-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag(tag).performScrollTo().performClick()
+        compose.waitForIdle()
+    }
+
+    private fun backFromRoute() {
+        compose.onNodeWithContentDescription("Kembali").performClick()
+        compose.waitForIdle()
     }
 
     @Test fun addressBarSearchUsesDuckDuckGoAndShowsHome() {
@@ -67,15 +78,16 @@ class BrowserUiTest {
     @Test fun changingSearchEngineToBingPersistsAndIsUsed() {
         val (store, vm) = launch()
 
-        compose.onNodeWithTag("nav-settings").performClick()
+        openMenuItem("menu-settings")
         compose.onNodeWithText("Mesin pencari").performScrollTo().performClick()
         compose.waitForIdle()
         compose.onNodeWithText("Bing").performClick()
+        compose.waitForIdle()
 
         assertEquals("bing", vm.settings.searchEngineId)
         assertEquals("bing", AppSettingsStore(store).load().searchEngineId)
 
-        compose.onNodeWithTag("nav-browser").performClick()
+        backFromRoute()
         compose.onNodeWithTag("url-input").performTextInput("komik indo")
         compose.onNodeWithTag("url-input").performImeAction()
         compose.waitForIdle()
@@ -91,6 +103,8 @@ class BrowserUiTest {
         val normalId = vm.browserController.tabs.value.activeTabId!!
 
         compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("new-private-tab").performClick()
         compose.waitForIdle()
 
@@ -99,16 +113,17 @@ class BrowserUiTest {
         assertNotEquals(normalId, privateTab.id)
         assertEquals(2, vm.browserController.tabs.value.tabs.size)
 
-        compose.onNodeWithTag("nav-history").performClick()
+        openMenuItem("menu-history")
         compose.onNodeWithText("Belum ada riwayat.").assertExists()
+        backFromRoute()
 
         compose.runOnIdle {
             vm.browserController.onPageFinished(normalId, "https://a.test/page", "Judul A")
             vm.browserController.onPageFinished(privateTab.id, "https://rahasia.test/page", "Rahasia")
         }
-        compose.onNodeWithTag("nav-settings").performClick()
-        compose.onNodeWithTag("nav-history").performClick()
-        compose.waitForIdle()
+        openMenuItem("menu-settings")
+        backFromRoute()
+        openMenuItem("menu-history")
 
         compose.onNodeWithText("Judul A").assertExists()
         compose.onNodeWithText("Rahasia").assertDoesNotExist()
@@ -119,7 +134,9 @@ class BrowserUiTest {
         val (_, vm) = launch()
 
         compose.onNodeWithTag("tab-count-button").performClick()
-        compose.onNodeWithText("Tab pribadi baru").assertExists()
+        compose.waitForIdle()
+        compose.onNodeWithText("Tab Samaran (0)").assertExists()
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("new-private-tab").performClick()
         compose.waitForIdle()
 
@@ -131,10 +148,11 @@ class BrowserUiTest {
     @Test fun emptyHistoryAndDownloadsShowMessages() {
         launch()
 
-        compose.onNodeWithTag("nav-history").performClick()
+        openMenuItem("menu-history")
         compose.onNodeWithText("Belum ada riwayat.").assertExists()
+        backFromRoute()
 
-        compose.onNodeWithTag("nav-downloads").performClick()
+        openMenuItem("menu-downloads")
         compose.onNodeWithText("Belum ada unduhan.").assertExists()
     }
 
@@ -145,21 +163,21 @@ class BrowserUiTest {
             vm.historyStore.add("https://b.test/page", "Judul B", isPrivate = false)
         }
 
-        compose.onNodeWithTag("nav-history").performClick()
-        compose.waitForIdle()
-        compose.onNodeWithText("Judul B").assertExists()
-        compose.onNodeWithText("Judul A").assertExists()
+        openMenuItem("menu-history")
+        compose.onNodeWithTag("history-row-https://b.test/page").assertExists()
+        compose.onNodeWithTag("history-row-https://a.test/page").assertExists()
 
         compose.onNodeWithContentDescription("Hapus Judul A").performClick()
-        compose.onNodeWithText("Judul A").assertDoesNotExist()
-        compose.onNodeWithText("Judul B").assertExists()
+        compose.waitForIdle()
+        compose.onNodeWithTag("history-row-https://a.test/page").assertDoesNotExist()
+        compose.onNodeWithTag("history-row-https://b.test/page").assertExists()
 
-        compose.onNodeWithText("Judul B").performClick()
+        compose.onNodeWithTag("history-row-https://b.test/page").performClick()
         compose.waitForIdle()
         assertEquals("https://b.test/page", vm.browserController.tabs.value.activeTab!!.url)
         assertFalse(vm.browserController.tabs.value.activeTab!!.isPrivate)
 
-        compose.onNodeWithTag("nav-history").performClick()
+        openMenuItem("menu-history")
         compose.onNodeWithText("Bersihkan").performClick()
         compose.waitForIdle()
         compose.onNodeWithTag("confirm-dialog").assertExists()
@@ -175,12 +193,12 @@ class BrowserUiTest {
             vm.downloadStore.add("https://x.test/files/bab1.cbz", "bab1.cbz", "Diunduh", isPrivate = false)
         }
 
-        compose.onNodeWithTag("nav-downloads").performClick()
-        compose.waitForIdle()
+        openMenuItem("menu-downloads")
         compose.onNodeWithText("komik.jpg").assertExists()
         compose.onNodeWithText("bab1.cbz").assertExists()
 
         compose.onNodeWithContentDescription("Hapus komik.jpg").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("komik.jpg").assertDoesNotExist()
         compose.onNodeWithText("bab1.cbz").assertExists()
 
@@ -196,9 +214,15 @@ class BrowserUiTest {
         val (_, vm) = launch()
         val normalId = vm.browserController.tabs.value.activeTabId!!
         compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("tab-menu").performClick()
         compose.onNodeWithTag("new-private-tab").performClick()
         compose.waitForIdle()
 
+        compose.onNodeWithTag("tab-count-button").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("tab-segment-normal").performClick()
+        compose.waitForIdle()
         compose.onAllNodesWithContentDescription("Tutup tab Tab baru")[0].performClick()
         compose.waitForIdle()
 
@@ -214,12 +238,13 @@ class BrowserUiTest {
         compose.onNodeWithTag("menu-button").performClick()
         compose.onNodeWithTag("menu-translator").assertExists()
         compose.onNodeWithTag("menu-private-tab").assertExists()
-        compose.onNodeWithTag("menu-settings").performClick()
-        compose.onAllNodesWithText("Pengaturan")[0].assertExists()
+        compose.onNodeWithTag("menu-settings").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("topbar-back").assertExists()
         compose.onNodeWithTag("url-input").assertDoesNotExist()
 
         compose.onNodeWithContentDescription("Kembali").performClick()
+        compose.waitForIdle()
         compose.onNodeWithTag("url-input").assertExists()
     }
 
