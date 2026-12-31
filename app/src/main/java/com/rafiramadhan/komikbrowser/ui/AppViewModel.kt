@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
+import com.rafiramadhan.komikbrowser.adblock.DnsCacheStore
 import com.rafiramadhan.komikbrowser.adblock.DohDnsResolver
 import com.rafiramadhan.komikbrowser.adblock.FilterListUpdater
 import com.rafiramadhan.komikbrowser.adblock.FilterUpdateReport
@@ -83,7 +84,8 @@ class AppViewModel(
         .build()
     val aiClient: AiGateway = AiClient(httpClient)
     val translatorController = TranslatorController(viewModelScope, settingsStore, aiClient)
-    val dohDnsResolver = DohDnsResolver(httpClient)
+    val dnsCacheStore = DnsCacheStore(store)
+    val dohDnsResolver = DohDnsResolver(httpClient, cacheStore = dnsCacheStore)
     val dnsAdblockController = AdblockDnsController(
         scope = viewModelScope,
         storage = dnsAdblockStorage,
@@ -92,7 +94,12 @@ class AppViewModel(
         proxyHostProvider = { if (proxySettings.enabled) proxySettings.host else "" },
     )
     val filterListUpdater = FilterListUpdater(httpClient, store)
-    val internalDnsFetchClient = InternalDnsFetchClient(dohDnsResolver, httpClient)
+    val internalDnsFetchClient = InternalDnsFetchClient(
+        resolver = dohDnsResolver,
+        httpClient = httpClient,
+        strictModeProvider = { dnsAdblockController.state.value.config.strictMode },
+        proxyActiveProvider = { proxySettings.enabled },
+    )
     val pageImageLoader = PageImageLoader(httpClient) { host -> dnsAdblockController.isHostBlocked(host) }
     val pageTranslatorController = PageTranslationController(
         viewModelScope,
@@ -134,6 +141,7 @@ class AppViewModel(
     }
 
     override fun onCleared() {
+        dnsAdblockController.close()
         proxyController.close()
         super.onCleared()
     }

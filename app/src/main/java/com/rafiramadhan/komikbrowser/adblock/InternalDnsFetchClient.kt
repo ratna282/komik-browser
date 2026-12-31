@@ -28,18 +28,25 @@ sealed interface FetchOutcome {
 }
 
 /**
- * Fetches intercepted WebView GET requests using addresses resolved via DoH,
- * mimicking a browser-internal resolver. Returns null to fall back to the
+ * Fetches intercepted WebView GET/HEAD requests using addresses resolved via
+ * DoH, mimicking a browser-internal resolver. Returns null to fall back to the
  * WebView's own network path.
+ *
+ * Saat proxy browser aktif (Opsi B), request TIDAK di-pin ke IP direct:
+ * pemeriksaan NXDOMAIN/sinkhole DoH tetap dijalankan lebih dulu, lalu request
+ * yang diizinkan diteruskan lewat OkHttp yang sudah membawa ProxySelector.
  */
 class InternalDnsFetchClient(
     private val resolver: DohDnsResolver,
     private val httpClient: OkHttpClient,
     private val cookieProvider: (String) -> String? = { null },
     private val maxBodyBytes: Int = MAX_BODY_BYTES,
+    private val strictModeProvider: () -> Boolean = { false },
+    private val proxyActiveProvider: () -> Boolean = { false },
 ) {
     suspend fun fetch(request: InterceptedRequest, dohUrl: String): FetchOutcome? {
-        if (!request.method.equals("GET", ignoreCase = true)) return null
+        val method = request.method.uppercase()
+        if (method != "GET" && method != "HEAD") return null
         if (request.headers.keys.any { it.equals("Range", ignoreCase = true) }) return null
         val url = request.url.toHttpUrlOrNull() ?: return null
         if (url.scheme != "http" && url.scheme != "https") return null
@@ -51,17 +58,28 @@ class InternalDnsFetchClient(
         val lookup = try {
             resolver.lookup(trimmedDoh, host)
         } catch (e: Exception) {
+            if (strictModeProvider()) return FetchOutcome.Blocked
             return null
         }
         if (lookup.blocked) return FetchOutcome.Blocked
-        if (lookup.addresses.isEmpty()) return null
+        if (lookup.addresses.isEmpty() && !proxyActiveProvider()) return null
 
-        val client = httpClient.newBuilder()
-            .dns(PinnedDns(host, lookup.addresses, trimmedDoh, resolver))
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .build()
-        val builder = Request.Builder().url(url).get()
+        val proxyActive = proxyActiveProvider()
+        val client = if (proxyActive) {
+            // Jangan pin IP saat proxy aktif: biarkan proxy yang melakukan koneksi.
+            httpClient
+        } else {
+            httpClient.newBuilder()
+                .dns(PinnedDns(host, lookup.addresses, trimmedDoh, resolver, strictModeProvider))
+                .build()
+        }
+
+        val builder = Request.Builder().url(url)
+        if (method == "HEAD") {
+            builder.head()
+        } else {
+            builder.get()
+        }
         request.headers.forEach { (name, value) ->
             if (!name.equals("Host", ignoreCase = true)) builder.header(name, value)
         }
@@ -71,7 +89,8 @@ class InternalDnsFetchClient(
         return withContext(Dispatchers.IO) {
             try {
                 client.newCall(builder.build()).execute().use { response ->
-                    val body = response.body ?: return@use FetchOutcome.Response(
+                    val body = response.body
+                    if (body == null) return@use FetchOutcome.Response(
                         statusCode = response.code,
                         headers = response.headers.toMap(),
                         body = ByteArray(0),
@@ -105,6 +124,7 @@ class InternalDnsFetchClient(
         private val pinnedAddresses: List<String>,
         private val dohUrl: String,
         private val resolver: DohDnsResolver,
+        private val strictModeProvider: () -> Boolean,
     ) : Dns {
         override fun lookup(hostname: String): List<InetAddress> {
             if (hostname.equals(pinnedHost, ignoreCase = true)) {
@@ -116,11 +136,15 @@ class InternalDnsFetchClient(
                 runBlocking { resolver.lookup(dohUrl, hostname) }
             }.getOrNull()
             if (resolved == null || resolved.blocked || resolved.addresses.isEmpty()) {
+                if (strictModeProvider()) throw UnknownHostException(hostname)
                 return Dns.SYSTEM.lookup(hostname)
             }
             return resolved.addresses.mapNotNull { ip ->
                 runCatching { InetAddress.getByName(ip) }.getOrNull()
-            }.ifEmpty { Dns.SYSTEM.lookup(hostname) }
+            }.ifEmpty {
+                if (strictModeProvider()) throw UnknownHostException(hostname)
+                Dns.SYSTEM.lookup(hostname)
+            }
         }
     }
 

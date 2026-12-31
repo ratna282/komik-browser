@@ -18,6 +18,10 @@ class DnsAdblockStorage(val store: KeyValueStore) {
                 customBlockRules = stringValue(json.opt("customBlockRules"), json.opt("filterText")),
                 customAllowRules = stringValue(json.opt("customAllowRules"), null),
                 autoUpdateFilters = json.optBoolean("autoUpdateFilters", false),
+                cosmeticHidingEnabled = json.optBoolean("cosmeticHidingEnabled", false),
+                internalDnsEnabled = json.optBoolean("internalDnsEnabled", true),
+                popupGuardEnabled = json.optBoolean("popupGuardEnabled", true),
+                blockFirstLoad3p = json.optBoolean("blockFirstLoad3p", false),
             )
         }.getOrDefault(AdblockConfig())
     }
@@ -60,6 +64,10 @@ class DnsAdblockStorage(val store: KeyValueStore) {
             .put("customBlockRules", config.customBlockRules)
             .put("customAllowRules", config.customAllowRules)
             .put("autoUpdateFilters", config.autoUpdateFilters)
+            .put("cosmeticHidingEnabled", config.cosmeticHidingEnabled)
+            .put("internalDnsEnabled", config.internalDnsEnabled)
+            .put("popupGuardEnabled", config.popupGuardEnabled)
+            .put("blockFirstLoad3p", config.blockFirstLoad3p)
         store.putString(CONFIG_KEY, json.toString())
     }
 

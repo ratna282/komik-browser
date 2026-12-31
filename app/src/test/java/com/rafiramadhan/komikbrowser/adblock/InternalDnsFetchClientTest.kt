@@ -132,6 +132,56 @@ class InternalDnsFetchClientTest {
         assertNull(outcome)
     }
 
+    @Test fun headRequestIsSupportedAndFetchedWithPinnedIp() = runBlocking {
+        enqueueDohAnswer("example.test", byteArrayOf(127, 0, 0, 1))
+        webServer.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "text/plain"))
+        val outcome = client.fetch(InterceptedRequest(targetUrl(), "HEAD"), dohUrl())
+        val response = outcome as FetchOutcome.Response
+        assertEquals(200, response.statusCode)
+        assertTrue(response.body.isEmpty())
+        val sent = webServer.takeRequest()
+        assertEquals("HEAD", sent.method)
+    }
+
+    @Test fun strictModeBlocksWhenDohFailsInsteadOfSystemFallback() = runBlocking {
+        dohServer.enqueue(MockResponse().setResponseCode(500))
+        dohServer.enqueue(MockResponse().setResponseCode(500))
+        val strict = InternalDnsFetchClient(
+            DohDnsResolver(OkHttpClient()),
+            OkHttpClient(),
+            strictModeProvider = { true },
+        )
+        val outcome = strict.fetch(InterceptedRequest(targetUrl(), "GET"), dohUrl())
+        assertEquals(FetchOutcome.Blocked, outcome)
+        assertEquals(0, webServer.requestCount)
+    }
+
+    @Test fun proxyModeChecksDohSinkholeButDoesNotPinDirectIp() = runBlocking {
+        enqueueDohAnswer("blocked.test", null, rcode = 3)
+        val proxyActive = InternalDnsFetchClient(
+            DohDnsResolver(OkHttpClient()),
+            OkHttpClient(),
+            proxyActiveProvider = { true },
+        )
+        val blockedOutcome = proxyActive.fetch(
+            InterceptedRequest("http://blocked.test:${webServer.port}/x", "GET"),
+            dohUrl(),
+        )
+        assertEquals(FetchOutcome.Blocked, blockedOutcome)
+
+        // Allowed host: DoH answer says 10.0.0.1 (unreachable direct), namun
+        // karena proxy aktif tidak boleh di-pin; request diteruskan ke OkHttp
+        // (di sini ke webServer lewat resolver sistem localhost).
+        enqueueDohAnswer("localhost", byteArrayOf(10, 0, 0, 1))
+        webServer.enqueue(MockResponse().setResponseCode(200).setBody("via-proxy"))
+        val outcome = proxyActive.fetch(
+            InterceptedRequest("http://localhost:${webServer.port}/hello", "GET"),
+            dohUrl(),
+        )
+        val response = outcome as FetchOutcome.Response
+        assertArrayEquals("via-proxy".toByteArray(), response.body)
+    }
+
     @Test fun ipLiteralHostFallsBackWithoutResolving() = runBlocking {
         val url = "http://127.0.0.1:${webServer.port}/hello"
         assertNull(client.fetch(InterceptedRequest(url, "GET"), dohUrl()))

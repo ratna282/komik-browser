@@ -1,5 +1,7 @@
 package com.rafiramadhan.komikbrowser.adblock
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -33,7 +35,7 @@ class DohDnsResolverTest {
         runCatching { server.shutdown() }
     }
 
-    private fun resolver() = DohDnsResolver(OkHttpClient()) { now }
+    private fun resolver() = DohDnsResolver(OkHttpClient(), clockMs = { now })
 
     private fun url() = server.url("/dns-query").toString()
 
@@ -191,6 +193,65 @@ class DohDnsResolverTest {
             "Gagal menghubungi server DNS.",
             dohConnectionErrorMessage(java.io.IOException("boom")),
         )
+    }
+
+    @Test fun negativeCacheClampsTtlWithinSafeBounds() = runBlocking {
+        val resolver = resolver()
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setBody("""{"Status":3}"""))
+        val nx = resolver.lookup(url(), "nx.test")
+        assertTrue(nx.blocked)
+        assertTrue(nx.ttlSeconds in 30L..300L)
+
+        server.enqueue(
+            MockResponse().setResponseCode(200)
+                .setHeader("Content-Type", "application/dns-message")
+                .setBody(okio.Buffer().write(wireResponse("long.test", null, ttl = 90_000, rcode = 3))),
+        )
+        val clamped = resolver.lookup(url(), "long.test")
+        assertTrue(clamped.blocked)
+        assertTrue(clamped.ttlSeconds in 30L..300L)
+    }
+
+    @Test fun inFlightLookupsToSameHostSendSingleDohQuery() = runBlocking {
+        server.enqueue(wireOk("same.test", byteArrayOf(1, 2, 3, 4)))
+        val resolver = resolver()
+        val results = kotlinx.coroutines.coroutineScope {
+            (1..4).map {
+                async(Dispatchers.IO) {
+                    resolver.lookup(url(), "same.test")
+                }
+            }.map { it.await() }
+        }
+        assertTrue(results.all { it.addresses == listOf("1.2.3.4") })
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test fun testAdBlockingQueriesCanonicalAdHostAndBypassesCache() = runBlocking {
+        server.enqueue(wireOk("doubleclick.net", byteArrayOf(0, 0, 0, 0)))
+        val resolver = resolver()
+        val blocked = resolver.testAdBlocking(url())
+        assertTrue(blocked.blocked)
+        val first = server.takeRequest()
+        assertEquals("POST", first.method)
+        assertTrue(first.body.readUtf8().contains("doubleclick"))
+
+        server.enqueue(wireOk("doubleclick.net", byteArrayOf(8, 8, 8, 8)))
+        assertFalse(resolver.testAdBlocking(url()).blocked)
+        assertEquals(2, server.requestCount)
+    }
+
+    @Test fun persistentCacheStoreSurvivesNewResolverInstance() = runBlocking {
+        val store = com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore()
+        val cacheStore = DnsCacheStore(store, clockMs = { now })
+        val first = DohDnsResolver(OkHttpClient(), clockMs = { now }, cacheStore = cacheStore)
+        server.enqueue(wireOk("persist.test", byteArrayOf(9, 9, 9, 9)))
+        assertFalse(first.lookup(url(), "persist.test").blocked)
+        val second = DohDnsResolver(OkHttpClient(), clockMs = { now }, cacheStore = DnsCacheStore(store, clockMs = { now }))
+        assertEquals(listOf("9.9.9.9"), second.lookup(url(), "persist.test").addresses)
+        assertEquals(1, server.requestCount)
+        second.clearCache()
+        assertNull(DohDnsResolver(OkHttpClient(), clockMs = { now }, cacheStore = DnsCacheStore(store, clockMs = { now })).cached("persist.test"))
     }
 
     @Test fun cachedReturnsEntryUntilExpiryAndClearCacheEmpties() = runBlocking {

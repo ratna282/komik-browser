@@ -1,5 +1,6 @@
 package com.rafiramadhan.komikbrowser.adblock
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl
@@ -29,6 +30,7 @@ data class DohLookup(val blocked: Boolean, val addresses: List<String>, val ttlS
 class DohDnsResolver(
     httpClient: OkHttpClient,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val cacheStore: DnsCacheStore? = null,
 ) {
     private val client = httpClient.newBuilder()
         .connectTimeout(5, TimeUnit.SECONDS)
@@ -36,38 +38,95 @@ class DohDnsResolver(
         .callTimeout(8, TimeUnit.SECONDS)
         .build()
     private val cache = mutableMapOf<String, CacheEntry>()
+    private val inFlight = mutableMapOf<String, CompletableDeferred<DohLookup>>()
 
     private data class CacheEntry(val lookup: DohLookup, val expiresAtMs: Long)
 
     fun cached(host: String): DohLookup? {
         val key = host.lowercase()
-        val entry = synchronized(cache) { cache[key] } ?: return null
-        if (entry.expiresAtMs <= clockMs()) {
-            synchronized(cache) { cache.remove(key) }
-            return null
+        val entry = synchronized(cache) { cache[key] }
+        if (entry != null) {
+            if (entry.expiresAtMs <= clockMs()) {
+                synchronized(cache) { cache.remove(key) }
+            } else {
+                return entry.lookup
+            }
         }
-        return entry.lookup
+        val stored = cacheStore?.get(key) ?: return null
+        return stored
     }
 
     fun clearCache() {
         synchronized(cache) { cache.clear() }
+        cacheStore?.clear()
     }
+
+    @Volatile private var lastDohUrl: String? = null
 
     suspend fun lookup(dohUrl: String, host: String): DohLookup = withContext(Dispatchers.IO) {
         val key = host.lowercase()
+        val trimmedUrl = dohUrl.trim()
+        if (lastDohUrl != null && lastDohUrl != trimmedUrl) {
+            synchronized(cache) { cache.clear() }
+        }
+        lastDohUrl = trimmedUrl
+        cacheStore?.onDohUrlChanged(trimmedUrl)
         cached(key)?.let { return@withContext it }
-        val base = dohUrl.trim().toHttpUrlOrNull()
+        val base = trimmedUrl.toHttpUrlOrNull()
             ?: throw AdblockException("URL DoH tidak valid.")
 
+        var existing: CompletableDeferred<DohLookup>? = null
+        val mine = CompletableDeferred<DohLookup>()
+        synchronized(inFlight) {
+            existing = inFlight[key]
+            if (existing == null) inFlight[key] = mine
+        }
+        existing?.let { return@withContext it.await() }
+
+        try {
+            val parsed = fetch(base, host, dohUrl.trim())
+            val ttl = if (parsed.blocked) {
+                parsed.ttlSeconds.coerceIn(NEGATIVE_MIN_TTL, NEGATIVE_MAX_TTL)
+            } else {
+                parsed.ttlSeconds.coerceIn(POSITIVE_MIN_TTL, POSITIVE_MAX_TTL)
+            }
+            val result = parsed.copy(ttlSeconds = ttl)
+            val expires = clockMs() + ttl * 1000L
+            synchronized(cache) { cache[key] = CacheEntry(result, expires) }
+            cacheStore?.put(key, result, dohUrl.trim(), expires)
+            mine.complete(result)
+            result
+        } catch (e: Throwable) {
+            mine.completeExceptionally(e)
+            throw e
+        } finally {
+            synchronized(inFlight) {
+                if (inFlight[key] === mine) inFlight.remove(key)
+            }
+        }
+    }
+
+    /**
+     * Menguji apakah server DoH benar-benar memblokir domain iklan kanonis.
+     * Melewati cache agar hasil selalu mencerminkan server saat ini.
+     */
+    suspend fun testAdBlocking(
+        dohUrl: String,
+        adHost: String = CANONICAL_AD_HOST,
+    ): DohLookup = withContext(Dispatchers.IO) {
+        val base = dohUrl.trim().toHttpUrlOrNull()
+            ?: throw AdblockException("URL DoH tidak valid.")
+        fetch(base, adHost, dohUrl.trim())
+    }
+
+    private fun fetch(base: HttpUrl, host: String, dohUrl: String): DohLookup {
+        cacheStore?.onDohUrlChanged(dohUrl)
         // uBlockDNS (https://my.ublockdns.com/<profileId>) only speaks the
         // standard wire format; dns-json requests there are answered 404.
         // Try wire format first, then fall back to dns-json for providers
         // that only implement the JSON API.
         val wire = tryWireLookup(base, host)
-        val parsed = wire ?: jsonLookup(base, host)
-        val expires = clockMs() + parsed.ttlSeconds.coerceAtLeast(1L) * 1000L
-        synchronized(cache) { cache[key] = CacheEntry(parsed, expires) }
-        parsed
+        return wire ?: jsonLookup(base, host)
     }
 
     private fun tryWireLookup(base: HttpUrl, host: String): DohLookup? {
@@ -241,8 +300,13 @@ class DohDnsResolver(
         return DohLookup(blocked = blocked, addresses = addresses, ttlSeconds = ttl.coerceAtLeast(1L))
     }
 
-    private companion object {
-        const val TYPE_A = 1
-        const val TYPE_AAAA = 28
+    companion object {
+        private const val TYPE_A = 1
+        private const val TYPE_AAAA = 28
+        private const val POSITIVE_MIN_TTL = 5L
+        private const val POSITIVE_MAX_TTL = 86_400L
+        private const val NEGATIVE_MIN_TTL = 30L
+        private const val NEGATIVE_MAX_TTL = 300L
+        const val CANONICAL_AD_HOST = "doubleclick.net"
     }
 }

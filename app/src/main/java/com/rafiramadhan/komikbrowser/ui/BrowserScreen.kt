@@ -728,11 +728,22 @@ fun BrowserScreen(
                         ByteArrayInputStream(surrogateBody),
                     )
                 }
+                val urlString = request.url.toString()
+                if (!isMainFrame && adblockController.awaitFirstLoadBlock(urlString, pageHost, request.method)) {
+                    adblockController.onRequestBlocked()
+                    return WebResourceResponse(
+                        "text/plain",
+                        "utf-8",
+                        200,
+                        "OK",
+                        emptyMap(),
+                        ByteArrayInputStream(surrogate.surrogateResponse(contentType, urlString, adblockController.state.value.config.cosmeticHidingEnabled)),
+                    )
+                }
                 val fetcher = internalDnsFetcher ?: return null
-                if (!currentSettings.internalDnsEnabled) return null
+                if (!adblockController.state.value.config.internalDnsEnabled) return null
                 val dohUrl = adblockController.state.value.config.dohUrl
                 if (adblockController.validateDohUrl(dohUrl) != null) return null
-                val urlString = request.url.toString()
                 val headers = (request.requestHeaders ?: emptyMap()).toMutableMap()
                 if (headers.keys.none { it.equals("Cookie", ignoreCase = true) }) {
                     runCatching { CookieManager.getInstance().getCookie(urlString) }

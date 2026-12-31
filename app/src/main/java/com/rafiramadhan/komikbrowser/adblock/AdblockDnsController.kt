@@ -3,12 +3,16 @@ package com.rafiramadhan.komikbrowser.adblock
 import com.rafiramadhan.komikbrowser.util.LatencyFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import java.net.URI
@@ -22,7 +26,12 @@ class AdblockDnsController(
     private val proxyHostProvider: () -> String = { "" },
     private val lookupFn: suspend (String, String) -> DohLookup = { url, host -> resolver.lookup(url, host) },
     private val cachedLookupFn: (String) -> DohLookup? = { host -> resolver.cached(host) },
+    private val adTestLookupFn: suspend (String, String) -> DohLookup = { url, host -> resolver.testAdBlocking(url, host) },
 ) {
+    private val firstLoadExecutor = java.util.concurrent.Executors.newFixedThreadPool(2) { r ->
+        Thread(r, "adblock-first-load").apply { isDaemon = true }
+    }
+    private val firstLoadDispatcher = firstLoadExecutor.asCoroutineDispatcher()
     private val filterCache = FilterListCache(storage.store)
     @Volatile private var filterEngine: FilterRuleEngine? = null
     private val _state = MutableStateFlow(
@@ -154,6 +163,48 @@ class AdblockDnsController(
         }
     }
 
+    fun testAdBlocking(rawUrl: String, adHost: String = DohDnsResolver.CANONICAL_AD_HOST) {
+        val url = rawUrl.trim()
+        val error = validateDohUrl(url)
+        if (error != null) {
+            _state.update { it.copy(testMessage = error, testOk = false) }
+            return
+        }
+        _state.update { it.copy(isTesting = true, testMessage = null, testOk = false) }
+        scope.launch {
+            try {
+                val result = adTestLookupFn(url, adHost)
+                _state.update {
+                    it.copy(
+                        isTesting = false,
+                        testOk = result.blocked,
+                        testMessage = if (result.blocked) {
+                            "Uji blokir iklan: berhasil ($adHost diblokir)."
+                        } else {
+                            "Uji blokir iklan: server DoH tidak memblokir $adHost."
+                        },
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _state.update {
+                    it.copy(
+                        isTesting = false,
+                        testOk = false,
+                        testMessage = "Uji blokir iklan gagal: ${e.message ?: "server tidak dapat dihubungi"}",
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearDnsCache() {
+        resolver.clearCache()
+        failedHosts.clear()
+        _state.update { it.copy(testMessage = "Cache DNS dihapus.", testOk = true) }
+    }
+
     fun save(
         rawUrl: String,
         enabled: Boolean,
@@ -239,9 +290,60 @@ class AdblockDnsController(
     }
 
     fun setTrackerBlockingMode(mode: TrackerBlockingMode) {
-        val next = storage.loadConfig().copy(trackerBlockingMode = mode)
+        updateConfig { it.copy(trackerBlockingMode = mode) }
+    }
+
+    fun setCosmeticHidingEnabled(enabled: Boolean) {
+        updateConfig { it.copy(cosmeticHidingEnabled = enabled) }
+    }
+
+    fun setInternalDnsEnabled(enabled: Boolean) {
+        updateConfig { it.copy(internalDnsEnabled = enabled) }
+    }
+
+    fun setPopupGuardEnabled(enabled: Boolean) {
+        updateConfig { it.copy(popupGuardEnabled = enabled) }
+    }
+
+    fun setBlockFirstLoad3p(enabled: Boolean) {
+        updateConfig { it.copy(blockFirstLoad3p = enabled) }
+    }
+
+    private fun updateConfig(transform: (AdblockConfig) -> AdblockConfig) {
+        val next = transform(storage.loadConfig())
         storage.saveConfig(next)
         _state.update { it.copy(config = next) }
+    }
+
+    /**
+     * Anti-Lolos Pertama: tunggu resolusi DoH untuk host third-party maksimal
+     * [timeoutMs] (500-800 ms) di thread pool terpisah berkonkurensi 2.
+     * Mengembalikan true hanya jika host terbukti diblokir DNS Adblock.
+     */
+    fun awaitFirstLoadBlock(
+        url: String,
+        pageHost: String?,
+        resourceHint: String? = null,
+        timeoutMs: Long = 600L,
+    ): Boolean {
+        val config = _state.value.config
+        if (!config.enabled || !config.blockFirstLoad3p) return false
+        val host = runCatching { URI(url.trim()).host }.getOrNull()?.let(::normalizeHost) ?: return false
+        if (host.isEmpty() || isBypassedHost(host) || isWhitelisted(host)) return false
+        if (pageHost != null && isWhitelisted(pageHost)) return false
+        if (pageHost != null && !FilterRuleEngine.isThirdParty(host, normalizeHost(pageHost))) return false
+        cachedLookupFn(host)?.let { return it.blocked }
+        warmHost(host)
+        val resolved = runBlocking(firstLoadDispatcher) {
+            withTimeoutOrNull(timeoutMs.coerceIn(100L, 800L)) {
+                lookupFn(config.dohUrl, host)
+            }
+        }
+        return resolved?.blocked == true
+    }
+
+    fun close() {
+        firstLoadExecutor.shutdownNow()
     }
 
     fun isHostBlocked(host: String, pageHost: String? = null): Boolean =
