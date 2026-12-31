@@ -1,27 +1,26 @@
 package com.rafiramadhan.komikbrowser.ui.proxy
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -39,14 +38,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.rafiramadhan.komikbrowser.proxy.ProxyConfig
 import com.rafiramadhan.komikbrowser.proxy.ProxyTester
 import com.rafiramadhan.komikbrowser.proxy.ProxyType
+import com.rafiramadhan.komikbrowser.ui.theme.semantic
 import java.util.UUID
 import kotlinx.coroutines.launch
 
@@ -66,6 +68,7 @@ fun ProxyFormDialog(
     var port by remember(initial) { mutableStateOf(initial?.port?.toString() ?: "") }
     var username by remember(initial) { mutableStateOf(initial?.username ?: "") }
     var password by remember(initial) { mutableStateOf(initial?.password ?: "") }
+    var passwordVisible by remember { mutableStateOf(false) }
     var nameError by remember { mutableStateOf<String?>(null) }
     var hostError by remember { mutableStateOf<String?>(null) }
     var portError by remember { mutableStateOf<String?>(null) }
@@ -104,37 +107,28 @@ fun ProxyFormDialog(
         )
     }
 
-    BackHandler(onBack = onDismiss)
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.32f))
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onDismiss,
-            ),
-        contentAlignment = Alignment.Center,
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
             modifier = Modifier
-                .padding(24.dp)
-                .widthIn(max = 560.dp)
+                .padding(horizontal = 20.dp, vertical = 24.dp)
                 .fillMaxWidth()
-                .heightIn(max = 640.dp)
-                .testTag("proxy-form-dialog")
-                .pointerInput(Unit) { detectTapGestures { } },
-            shape = MaterialTheme.shapes.extraLarge,
+                .heightIn(max = 680.dp)
+                .imePadding()
+                .testTag("proxy-form-dialog"),
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             tonalElevation = 6.dp,
-            shadowElevation = 6.dp,
+            shadowElevation = 8.dp,
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(24.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
                     if (initial == null) "Tambah proxy" else "Ubah proxy",
@@ -221,7 +215,23 @@ fun ProxyFormDialog(
                     onValueChange = { password = it },
                     label = { Text("Password (opsional)") },
                     singleLine = true,
-                    visualTransformation = PasswordVisualTransformation(),
+                    visualTransformation = if (passwordVisible) {
+                        VisualTransformation.None
+                    } else {
+                        PasswordVisualTransformation()
+                    },
+                    trailingIcon = {
+                        IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                            Icon(
+                                if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                contentDescription = if (passwordVisible) {
+                                    "Sembunyikan password"
+                                } else {
+                                    "Tampilkan password"
+                                },
+                            )
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth().testTag("proxy-password"),
                 )
                 Row(
@@ -248,7 +258,7 @@ fun ProxyFormDialog(
                             }
                         },
                         enabled = !testing,
-                        modifier = Modifier.testTag("proxy-test-button"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("proxy-test-button"),
                     ) {
                         Text(if (testing) "Menguji..." else "Tes")
                     }
@@ -263,7 +273,7 @@ fun ProxyFormDialog(
                         color = if (testIsError) {
                             MaterialTheme.colorScheme.error
                         } else {
-                            MaterialTheme.colorScheme.primary
+                            MaterialTheme.semantic.success
                         },
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -274,7 +284,10 @@ fun ProxyFormDialog(
                     horizontalArrangement = Arrangement.End,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        modifier = Modifier.heightIn(min = 48.dp),
+                    ) {
                         Text("Batal")
                     }
                     Spacer(Modifier.width(8.dp))
@@ -284,7 +297,7 @@ fun ProxyFormDialog(
                             onSave(candidate)
                             onDismiss()
                         },
-                        modifier = Modifier.testTag("proxy-save-button"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("proxy-save-button"),
                     ) {
                         Text("Simpan")
                     }

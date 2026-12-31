@@ -23,6 +23,12 @@ class HistoryStore(
         save(all().filterNot { it.url == entry.url })
     }
 
+    fun restore(entry: HistoryEntry) {
+        if (!isWebUrl(entry.url)) return
+        val updated = (listOf(entry) + all().filterNot { it.url == entry.url }).take(MAX_ENTRIES)
+        save(updated)
+    }
+
     fun clear() {
         store.remove(KEY)
     }

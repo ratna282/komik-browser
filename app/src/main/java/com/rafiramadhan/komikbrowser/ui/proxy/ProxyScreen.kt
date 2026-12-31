@@ -1,5 +1,6 @@
 package com.rafiramadhan.komikbrowser.ui.proxy
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -8,13 +9,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -30,6 +34,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -37,10 +42,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.proxy.ProxyConfig
 import com.rafiramadhan.komikbrowser.proxy.ProxyTester
 import com.rafiramadhan.komikbrowser.proxy.ProxyType
+import com.rafiramadhan.komikbrowser.ui.components.AppEmptyState
+import com.rafiramadhan.komikbrowser.ui.components.StatusBadge
+import com.rafiramadhan.komikbrowser.ui.components.StatusTone
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -58,6 +67,7 @@ fun ProxyScreen(
 ) {
     var showDialog by remember { mutableStateOf(false) }
     var editing by remember { mutableStateOf<ProxyConfig?>(null) }
+    val testResults = remember { mutableStateMapOf<String, Boolean>() }
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val selectedProxy = proxies.firstOrNull { it.id == activeProxyId }
@@ -65,6 +75,7 @@ fun ProxyScreen(
     fun testProxy(proxy: ProxyConfig) {
         scope.launch {
             val result = tester.test(proxy)
+            testResults[proxy.id] = result.isSuccess
             val message = result.fold(
                 onSuccess = { "Proxy terhubung." },
                 onFailure = { error ->
@@ -105,7 +116,7 @@ fun ProxyScreen(
                     .fillMaxSize()
                     .padding(padding)
                     .verticalScroll(rememberScrollState())
-                    .padding(16.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 88.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
@@ -133,13 +144,28 @@ fun ProxyScreen(
                     )
                 }
                 if (proxies.isEmpty()) {
-                    Text(
-                        "Belum ada proxy.",
-                        style = MaterialTheme.typography.bodyMedium,
+                    AppEmptyState(
+                        icon = Icons.Default.Public,
+                        title = "Belum ada proxy.",
+                        subtitle = "Tambahkan proxy HTTP, HTTPS, atau SOCKS5 untuk dipakai browser.",
                     )
                 } else {
                     proxies.forEach { proxy ->
-                        Card(modifier = Modifier.fillMaxWidth()) {
+                        val isActive = proxy.id == activeProxyId && proxyEnabled
+                        val testedOk = testResults[proxy.id]
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                            border = BorderStroke(
+                                1.dp,
+                                if (proxy.id == activeProxyId) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                },
+                            ),
+                            shape = MaterialTheme.shapes.large,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
                             Column(
                                 modifier = Modifier.padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -155,10 +181,21 @@ fun ProxyScreen(
                                         },
                                     )
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            proxy.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            Text(
+                                                proxy.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                modifier = Modifier.weight(1f, fill = false),
+                                            )
+                                            when {
+                                                isActive -> StatusBadge("Aktif", StatusTone.Active)
+                                                testedOk == true -> StatusBadge("Terhubung", StatusTone.Success)
+                                                testedOk == false -> StatusBadge("Gagal", StatusTone.Error)
+                                            }
+                                        }
                                         Text(
                                             when (proxy.type) {
                                                 ProxyType.SOCKS5 -> "SOCKS5"
@@ -169,7 +206,8 @@ fun ProxyScreen(
                                         )
                                         Text(
                                             "${proxy.host}:${proxy.port}",
-                                            style = MaterialTheme.typography.bodySmall,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontFamily = FontFamily.Monospace,
                                         )
                                     }
                                 }
@@ -177,7 +215,10 @@ fun ProxyScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.End,
                                 ) {
-                                    TextButton(onClick = { testProxy(proxy) }) {
+                                    TextButton(
+                                        onClick = { testProxy(proxy) },
+                                        modifier = Modifier.heightIn(min = 48.dp),
+                                    ) {
                                         Text("Tes")
                                     }
                                     TextButton(
@@ -185,6 +226,7 @@ fun ProxyScreen(
                                             editing = proxy
                                             showDialog = true
                                         },
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
                                         Text("Ubah")
                                     }
@@ -192,6 +234,7 @@ fun ProxyScreen(
                                         onClick = {
                                             onDelete(proxy.id)
                                         },
+                                        modifier = Modifier.heightIn(min = 48.dp),
                                     ) {
                                         Text("Hapus")
                                     }
@@ -200,7 +243,7 @@ fun ProxyScreen(
                         }
                     }
                 }
-                Spacer(Modifier.height(72.dp))
+                Spacer(Modifier.height(8.dp))
             }
         }
 

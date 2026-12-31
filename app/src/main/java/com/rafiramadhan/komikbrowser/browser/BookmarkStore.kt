@@ -27,6 +27,15 @@ class BookmarkStore(
         save(parse(store.getString(KEY)).filterNot { it.url == url })
     }
 
+    fun update(url: String, title: String): Bookmark? {
+        if (!isWeb(url)) return null
+        val items = parse(store.getString(KEY))
+        val existing = items.firstOrNull { it.url == url } ?: return null
+        val updated = existing.copy(title = title.trim().ifBlank { existing.title })
+        save(items.map { if (it.url == url) updated else it })
+        return updated
+    }
+
     fun toggle(url: String, title: String): Boolean {
         if (find(url) != null) {
             remove(url)

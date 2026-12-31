@@ -195,6 +195,11 @@ class AppViewModel(
         refreshBookmarks()
     }
 
+    fun updateBookmark(url: String, title: String) {
+        bookmarkStore.update(url, title)
+        refreshBookmarks()
+    }
+
     fun openLocalTextTab(uriString: String): String? {
         val ctx = appContext ?: return null
         return try {

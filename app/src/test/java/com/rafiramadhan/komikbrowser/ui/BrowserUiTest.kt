@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
@@ -67,7 +68,8 @@ class BrowserUiTest {
         val (store, vm) = launch()
 
         compose.onNodeWithTag("nav-settings").performClick()
-        compose.onNodeWithText("Mesin pencari").performClick()
+        compose.onNodeWithText("Mesin pencari").performScrollTo().performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Bing").performClick()
 
         assertEquals("bing", vm.settings.searchEngineId)
@@ -159,6 +161,10 @@ class BrowserUiTest {
 
         compose.onNodeWithTag("nav-history").performClick()
         compose.onNodeWithText("Bersihkan").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("confirm-dialog").assertExists()
+        compose.onNodeWithTag("confirm-action").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Belum ada riwayat.").assertExists()
     }
 
@@ -179,6 +185,10 @@ class BrowserUiTest {
         compose.onNodeWithText("bab1.cbz").assertExists()
 
         compose.onNodeWithText("Bersihkan").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithTag("confirm-dialog").assertExists()
+        compose.onNodeWithTag("confirm-action").performClick()
+        compose.waitForIdle()
         compose.onNodeWithText("Belum ada unduhan.").assertExists()
     }
 

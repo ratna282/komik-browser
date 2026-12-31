@@ -197,6 +197,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                                 section = AppSection.BROWSER
                             },
                             onDelete = { bookmark -> viewModel.removeBookmark(bookmark.url) },
+                            onEdit = { bookmark, title -> viewModel.updateBookmark(bookmark.url, title) },
                         )
                     }
                     "browser-settings" -> Column(Modifier.fillMaxSize()) {
@@ -272,6 +273,10 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                             viewModel.downloadStore.clear()
                             viewModel.refreshDownloads()
                         },
+                        onRestore = { entry ->
+                            viewModel.downloadStore.restore(entry)
+                            viewModel.refreshDownloads()
+                        },
                     )
 
                     AppSection.HISTORY.name -> HistoryScreen(
@@ -287,6 +292,10 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         },
                         onClear = {
                             viewModel.historyStore.clear()
+                            viewModel.refreshHistory()
+                        },
+                        onRestore = { entry ->
+                            viewModel.historyStore.restore(entry)
                             viewModel.refreshHistory()
                         },
                     )
@@ -343,6 +352,8 @@ private fun SettingsRouteContent(
             viewModel.updateSettings(viewModel.settings.copy(dynamicColor = enabled))
         },
         showTitle = showTitle,
+        proxyEnabled = viewModel.proxySettings.enabled,
+        proxyHost = viewModel.proxySettings.host,
     )
 }
 

@@ -37,6 +37,10 @@ class DownloadStore(
         save(all().filterNot { it.id == id })
     }
 
+    fun restore(entry: DownloadEntry) {
+        save(listOf(entry) + all().filterNot { it.id == entry.id })
+    }
+
     fun clear() {
         store.remove(KEY)
     }

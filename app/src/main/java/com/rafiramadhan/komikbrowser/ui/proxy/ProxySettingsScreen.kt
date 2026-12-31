@@ -10,6 +10,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,11 +36,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import com.rafiramadhan.komikbrowser.proxy.ProxySettings
 import com.rafiramadhan.komikbrowser.proxy.ProxyTestResult
 import com.rafiramadhan.komikbrowser.proxy.ProxyType
+import com.rafiramadhan.komikbrowser.ui.theme.semantic
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -62,6 +66,7 @@ fun ProxySettingsScreen(
     var proxyDoh by remember { mutableStateOf(settings.proxyDohRequests) }
     var testResult by remember { mutableStateOf<ProxyTestResult?>(null) }
     var testing by remember { mutableStateOf(false) }
+    var passwordVisible by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
     fun current(overrideEnabled: Boolean = enabled): ProxySettings = ProxySettings(
@@ -169,7 +174,23 @@ fun ProxySettingsScreen(
                 onValueChange = { password = it },
                 label = { Text("Password (opsional)") },
                 singleLine = true,
-                visualTransformation = PasswordVisualTransformation(),
+                visualTransformation = if (passwordVisible) {
+                    VisualTransformation.None
+                } else {
+                    PasswordVisualTransformation()
+                },
+                trailingIcon = {
+                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                        Icon(
+                            if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                            contentDescription = if (passwordVisible) {
+                                "Sembunyikan password"
+                            } else {
+                                "Tampilkan password"
+                            },
+                        )
+                    }
+                },
                 modifier = Modifier.fillMaxWidth().testTag("proxy-password"),
             )
             OutlinedTextField(
@@ -228,7 +249,7 @@ fun ProxySettingsScreen(
                 Text(
                     result.message,
                     modifier = Modifier.fillMaxWidth().testTag("proxy-message"),
-                    color = if (result.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    color = if (result.ok) MaterialTheme.semantic.success else MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium,
                 )
             }
