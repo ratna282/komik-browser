@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
+import android.webkit.RenderProcessGoneDetail
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
@@ -38,6 +39,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -145,6 +149,7 @@ import com.rafiramadhan.komikbrowser.translator.PageScripts
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
 import com.rafiramadhan.komikbrowser.translator.TranslationSessionManager
+import com.rafiramadhan.komikbrowser.ui.browser.BrowserChromePolicy
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserToolbar
 import com.rafiramadhan.komikbrowser.ui.browser.FindInPageBar
 import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
@@ -216,10 +221,16 @@ fun BrowserScreen(
     var omniboxFocused by remember { mutableStateOf(false) }
     var customView by remember { mutableStateOf<View?>(null) }
     var findState by remember { mutableStateOf(FindInPageState()) }
+    // State krom adalah murni in-memory per sesi UI: cold start selalu menampilkan bar penuh.
     var toolbarVisible by remember { mutableStateOf(true) }
-    var readingMode by rememberSaveable { mutableStateOf(false) }
+    var readingMode by remember { mutableStateOf(false) }
     var warningDismissed by remember { mutableStateOf(false) }
     var lastScrollY by remember { mutableIntStateOf(0) }
+    var blankBannerHost by remember { mutableStateOf<String?>(null) }
+    var renderCrashGeneration by remember { mutableIntStateOf(0) }
+    val pageScrollable = remember { mutableStateMapOf<String, Boolean>() }
+    val pageProblems = remember { mutableStateMapOf<String, Boolean>() }
+    var topEdgeTapArmed by remember { mutableStateOf(false) }
 
     val openTxtLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
@@ -290,6 +301,26 @@ fun BrowserScreen(
         }
     }
 
+    fun currentScrollZoom() = activeTab?.id?.let { pageScrollable[it] == true } == true
+
+    fun canHideChromeFor(tabId: String?): Boolean {
+        val tab = state.tabs.firstOrNull { it.id == tabId } ?: return false
+        if (tab.url == null && tab.content == null) return false
+        val view = tabId?.let { webViews[it] }
+        val scrollHeight = view?.let { (it.contentHeight * it.scale).toInt() } ?: 0
+        val clientHeight = view?.height ?: 0
+        return BrowserChromePolicy.canAutoHideChrome(
+            autoHideToolbar = currentSettings.autoHideToolbar,
+            isNewTab = tab.url == null && tab.content == null,
+            isLoading = tab.isLoading,
+            progress = progressMap[tabId] ?: 100,
+            scrollHeight = scrollHeight,
+            clientHeight = clientHeight,
+            isErrorPage = pageProblems[tabId] == true,
+            isBlockedPage = pageProblems[tabId] == true,
+        )
+    }
+
     LaunchedEffect(toolbarVisible, readingMode) {
         onBottomBarVisibilityChange(toolbarVisible && !readingMode)
     }
@@ -301,7 +332,21 @@ fun BrowserScreen(
     LaunchedEffect(activeTab?.id) {
         findState = FindInPageState()
         setToolbarVisible(true)
+        blankBannerHost = null
+        if (customView != null) {
+            fullscreenCallback[0]?.onCustomViewHidden()
+            fullscreenCallback[0] = null
+            customView = null
+        }
         translationSessions?.onTabActivated(activeTab?.id)
+    }
+
+    LaunchedEffect(omniboxFocused) {
+        if (omniboxFocused) setToolbarVisible(true)
+    }
+
+    LaunchedEffect(findState.open) {
+        if (findState.open) setToolbarVisible(true)
     }
 
     LaunchedEffect(settings.desktopMode) {
@@ -743,8 +788,14 @@ fun BrowserScreen(
         }
     }
 
+    // Back saat krom tersembunyi adalah prioritas awal: pulihkan bar tanpa keluar halaman.
+    BackHandler(enabled = !toolbarVisible && !readingMode) {
+        setToolbarVisible(true)
+    }
+
     BackHandler(enabled = readingMode) {
         readingMode = false
+        setToolbarVisible(true)
     }
 
     LaunchedEffect(pageState.translations, pageState.applied, activeTab?.id) {
@@ -929,6 +980,16 @@ fun BrowserScreen(
                     if (v.canGoBack()) v.goBack() else v.loadUrl("about:blank")
                     return true
                 }
+                if (url.startsWith("komik-reload://")) {
+                    val tab = controller.tabs.value.tabs.firstOrNull { it.id == tabId }
+                    val target = tab?.url
+                    if (target != null) {
+                        requestedUrls.remove(tabId)
+                        pageProblems[tabId] = false
+                        controller.navigate(tabId, target)
+                    }
+                    return true
+                }
                 if (BrowserLinks.isExternalScheme(url)) return openExternal(url)
                 if (WebViewPolicy.isAllowedNavigation(url)) {
                     val controllerForAdblock = adblock
@@ -1085,11 +1146,16 @@ fun BrowserScreen(
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 requestedUrls[tabId] = url
+                pageProblems[tabId] = false
+                pageScrollable[tabId] = false
+                blankBannerHost = null
+                if (tabId == controller.tabs.value.activeTabId) setToolbarVisible(true)
                 controller.onPageStarted(tabId, url)
             }
 
             override fun onPageFinished(v: WebView, url: String) {
                 requestedUrls[tabId] = url
+                if (tabId == controller.tabs.value.activeTabId) setToolbarVisible(true)
                 injectCosmeticForPage(v, url)
                 val kind = if (forcedReloadTabs.remove(tabId)) PageLoadKind.RELOAD else PageLoadKind.NAVIGATION
                 autoCollectForTab(tabId, url, v, kind)
@@ -1099,6 +1165,50 @@ fun BrowserScreen(
                 if (savedScroll > 0 && scrollApplied.add(tabId)) {
                     v.scrollTo(0, savedScroll)
                 }
+                v.evaluateJavascript(
+                    "(function(){try{var b=document.body;var t=b?(b.innerText||b.textContent||'').trim().length:0;" +
+                        "var m=document.querySelectorAll('img,video,canvas,iframe,svg').length;" +
+                        "return JSON.stringify({text:t,media:m});}catch(e){return '{\"text\":1,\"media\":0}';}})()"
+                ) { raw ->
+                    if (controller.tabs.value.tabs.none { it.id == tabId }) return@evaluateJavascript
+                    val text = Regex("\\\"text\\\":(\\d+)").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                    val media = Regex("\\\"media\\\":(\\d+)").find(raw)?.groupValues?.get(1)?.toIntOrNull() ?: 1
+                    val adblockActive = currentSettings.adblockEnabled || (adblock?.state?.value?.config?.adblockEnabled == true)
+                    val blank = BrowserChromePolicy.isBlankPage(url, text, media, adblockActive)
+                    val scrollable = (v.contentHeight * v.scale) > v.height * BrowserChromePolicy.MIN_SCROLLABLE_RATIO
+                    pageScrollable[tabId] = scrollable && !blank
+                    if (blank) {
+                        pageProblems[tabId] = true
+                        if (tabId == controller.tabs.value.activeTabId) {
+                            setToolbarVisible(true)
+                            blankBannerHost = Uri.parse(url).host
+                        }
+                    } else if (tabId == controller.tabs.value.activeTabId && !scrollable) {
+                        setToolbarVisible(true)
+                    }
+                }
+            }
+
+            override fun onRenderProcessGone(v: WebView, detail: RenderProcessGoneDetail?): Boolean {
+                webViews.remove(tabId)
+                (v.parent as? ViewGroup)?.removeView(v)
+                runCatching { v.destroy() }
+                requestedUrls.remove(tabId)
+                pageProblems[tabId] = true
+                pageScrollable[tabId] = false
+                setToolbarVisible(true)
+                renderCrashGeneration += 1
+                val host = hostOf(controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url).orEmpty()
+                val where = host.ifBlank { "halaman ini" }
+                val html = "<!DOCTYPE html><html lang=\"id\"><head><meta charset=\"utf-8\"><title>Halaman berhenti</title></head>" +
+                    "<body style=\"font-family:sans-serif;padding:24px\"><h2>Halaman berhenti merespons</h2>" +
+                    "<p>Proses tampilan untuk $where berhenti. Muat ulang untuk melanjutkan.</p>" +
+                    "<a href=\"komik-reload://current\">Muat Ulang</a></body></html>"
+                val fresh = WebView(context)
+                webViews[tabId] = fresh
+                fresh.loadDataWithBaseURL(null, html, "text/html", "utf-8", null)
+                showMessage("Halaman berhenti. Muat ulang untuk melanjutkan.")
+                return true
             }
 
             override fun doUpdateVisitedHistory(v: WebView, url: String?, isReload: Boolean) {
@@ -1128,15 +1238,27 @@ fun BrowserScreen(
             override fun onReceivedError(v: WebView, request: WebResourceRequest, error: WebResourceError) {
                 if (request.isForMainFrame) {
                     controller.setLoading(tabId, false)
+                    pageProblems[tabId] = true
+                    pageScrollable[tabId] = false
+                    setToolbarVisible(true)
+                }
+            }
+
+            override fun onReceivedHttpError(v: WebView, request: WebResourceRequest, errorResponse: WebResourceResponse) {
+                if (request.isForMainFrame && (errorResponse.statusCode ?: 200) >= 400) {
+                    pageProblems[tabId] = true
+                    setToolbarVisible(true)
                 }
             }
         }
-        view.setOnScrollChangeListener { _, _, scrollY, _, _ ->
+        view.setOnScrollChangeListener { v, _, scrollY, _, _ ->
             scrollPositions[tabId] = scrollY
             if (snackbarHostState == null) controller.setScrollY(tabId, scrollY)
             if (tabId == controller.tabs.value.activeTabId) {
                 val delta = scrollY - lastScrollY
-                if (!settings.autoHideToolbar) {
+                val canHide = canHideChromeFor(tabId)
+                pageScrollable[tabId] = canHide || (pageScrollable[tabId] == true && (view.contentHeight * view.scale) > view.height * BrowserChromePolicy.MIN_SCROLLABLE_RATIO)
+                if (!canHide) {
                     setToolbarVisible(true)
                 } else if (scrollY <= 8) {
                     setToolbarVisible(true)
@@ -1502,6 +1624,48 @@ fun BrowserScreen(
             )
         }
 
+        // Blank-screen safeguard: halaman kosong saat adblock aktif tidak mematikan UI,
+        // melainkan menampilkan banner dengan pemulihan satu ketuk.
+        blankBannerHost?.let { host ->
+            Surface(
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("blank-page-banner"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        "Halaman tampak kosong. Jika karena pemblokir, muat ulang tanpa blokir untuk situs ini.",
+                        modifier = Modifier.weight(1f).padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(
+                        onClick = {
+                            adblock?.setSiteWhitelisted(host, true)
+                            blankBannerHost = null
+                            val tab = controller.tabs.value.activeTab
+                            val view = activeTab?.id?.let { webViews[it] }
+                            if (tab?.id != null) forcedReloadTabs.add(tab.id)
+                            view?.reload()
+                            if (view == null && tab?.id != null && tab.url != null) {
+                                requestedUrls.remove(tab.id)
+                                controller.navigate(tab.id, tab.url)
+                            }
+                        },
+                        modifier = Modifier.testTag("blank-page-reload-unblocked"),
+                    ) {
+                        Text("Muat ulang tanpa blokir")
+                    }
+                }
+            }
+        }
+
         Box(Modifier.weight(1f).fillMaxWidth()) {
             val tab = activeTab
             when {
@@ -1657,14 +1821,31 @@ fun BrowserScreen(
             }
 
             if (readingMode) {
+                // Area tepi atas 16dp untuk memunculkan kembali top bar kapan saja.
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .heightIn(min = 16.dp, max = 16.dp)
+                        .testTag("reading-mode-top-edge")
+                        .clickable {
+                            readingMode = false
+                            setToolbarVisible(true)
+                        },
+                )
                 Surface(
-                    onClick = { readingMode = false },
+                    onClick = {
+                        readingMode = false
+                        setToolbarVisible(true)
+                    },
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.72f),
                     contentColor = MaterialTheme.colorScheme.inverseOnSurface,
                     modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 16.dp)
+                        .align(Alignment.TopEnd)
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(12.dp)
                         .testTag("exit-reading-mode"),
                 ) {
                     Row(
@@ -1672,12 +1853,12 @@ fun BrowserScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            Icons.Default.Close,
+                            Icons.Default.MenuBook,
                             contentDescription = null,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(6.dp))
-                        Text("Keluar layar penuh", style = MaterialTheme.typography.labelLarge)
+                        Text("Tampilkan bar", style = MaterialTheme.typography.labelLarge)
                     }
                 }
             }
