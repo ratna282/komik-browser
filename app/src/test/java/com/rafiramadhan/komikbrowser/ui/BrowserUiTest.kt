@@ -2,6 +2,7 @@ package com.rafiramadhan.komikbrowser.ui
 
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithContentDescription
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -204,7 +205,8 @@ class BrowserUiTest {
         compose.onNodeWithTag("menu-translator").assertExists()
         compose.onNodeWithTag("menu-private-tab").assertExists()
         compose.onNodeWithTag("menu-settings").performClick()
-        compose.onNodeWithText("Pengaturan").assertExists()
+        compose.onAllNodesWithText("Pengaturan")[0].assertExists()
+        compose.onNodeWithTag("topbar-back").assertExists()
         compose.onNodeWithTag("url-input").assertDoesNotExist()
 
         compose.onNodeWithContentDescription("Kembali").performClick()

@@ -26,6 +26,9 @@ fun BrowserSettingsScreen(
     onAutoHideChange: (Boolean) -> Unit,
     onSearchEngineChange: (String) -> Unit,
     modifier: Modifier = Modifier,
+    onThemeModeChange: (com.rafiramadhan.komikbrowser.ui.theme.ThemeMode) -> Unit = {},
+    onDynamicColorChange: (Boolean) -> Unit = {},
+    onShowTabStripChange: (Boolean) -> Unit = {},
 ) {
     Column(
         modifier = modifier

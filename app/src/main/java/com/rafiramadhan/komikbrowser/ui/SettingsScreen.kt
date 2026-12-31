@@ -38,6 +38,8 @@ fun SettingsScreen(
     onOpenBrowserSettings: () -> Unit = {},
     onOpenBookmarks: () -> Unit = {},
     onOpenAdblockDns: () -> Unit = {},
+    onThemeModeChange: (com.rafiramadhan.komikbrowser.ui.theme.ThemeMode) -> Unit = {},
+    onDynamicColorChange: (Boolean) -> Unit = {},
     showTitle: Boolean = true,
 ) {
     var engineMenu by remember { mutableStateOf(false) }

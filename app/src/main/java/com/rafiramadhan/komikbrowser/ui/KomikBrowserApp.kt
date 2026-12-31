@@ -1,10 +1,19 @@
 package com.rafiramadhan.komikbrowser.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
@@ -16,6 +25,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
@@ -45,6 +55,7 @@ import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.proxy.ProxySettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.TranslatorScreen
+
 enum class AppSection(val label: String) {
     BROWSER("Beranda"),
     DOWNLOADS("Unduhan"),
@@ -67,11 +78,16 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     val routes = remember(routePath) { routePath.split("|").filter { it.isNotEmpty() } }
     val activeRoute = routes.lastOrNull()
     val snackbarHostState = remember { SnackbarHostState() }
+    var bottomBarVisible by remember { mutableStateOf(true) }
 
     LaunchedEffect(Unit) {
         if (viewModel.browserController.tabs.value.tabs.isEmpty()) {
             viewModel.start()
         }
+    }
+
+    LaunchedEffect(activeRoute, section) {
+        bottomBarVisible = true
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -102,126 +118,120 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     }
 
     Scaffold(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().imePadding(),
+        containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                AppSection.entries.forEach { s ->
-                    NavigationBarItem(
-                        selected = section == s,
-                        onClick = {
-                            routePath = ""
-                            if (s == AppSection.HISTORY) viewModel.refreshHistory()
-                            if (s == AppSection.DOWNLOADS) viewModel.refreshDownloads()
-                            section = s
-                        },
-                        icon = { Icon(iconFor(s), contentDescription = s.label) },
-                        label = { Text(s.label) },
-                        modifier = Modifier.testTag("nav-${s.name.lowercase()}"),
-                    )
+            AnimatedVisibility(
+                visible = bottomBarVisible,
+                enter = fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 2 },
+                exit = fadeOut(tween(150)) + slideOutVertically(tween(180)) { it / 2 },
+            ) {
+                NavigationBar {
+                    AppSection.entries.forEach { s ->
+                        NavigationBarItem(
+                            selected = section == s,
+                            onClick = {
+                                routePath = ""
+                                bottomBarVisible = true
+                                if (s == AppSection.HISTORY) viewModel.refreshHistory()
+                                if (s == AppSection.DOWNLOADS) viewModel.refreshDownloads()
+                                section = s
+                            },
+                            icon = { Icon(iconFor(s), contentDescription = s.label) },
+                            label = { Text(s.label) },
+                            modifier = Modifier.testTag("nav-${s.name.lowercase()}"),
+                        )
+                    }
                 }
             }
         },
     ) { padding ->
         Box(Modifier.padding(padding).fillMaxSize()) {
-            when (activeRoute) {
-                "translator" -> TranslatorScreen(
-                    controller = viewModel.translatorController,
-                    onOpenAiSettings = { navigateTo("ai-settings") },
-                    onBack = { navigateBack() },
-                )
-                "ai-settings" -> AiSettingsScreen(
-                    controller = viewModel.translatorController,
-                    onBack = { navigateBack() },
-                )
-                "proxy" -> ProxySettingsScreen(
-                    settings = viewModel.proxySettings,
-                    webViewSupported = viewModel.proxyWebViewSupported,
-                    onSave = { next -> viewModel.updateProxySettings(next) },
-                    onTest = { current -> viewModel.proxyController.testProxy(current) },
-                    onBack = { navigateBack() },
-                )
-                "adblock-dns", "ublockdns", "ublock" -> Column(Modifier.fillMaxSize()) {
-                    TopAppBar(
-                        title = { Text("Adblock & DNS") },
-                        navigationIcon = {
-                            IconButton(onClick = { navigateBack() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                            }
-                        },
+            val contentKey = activeRoute ?: section.name
+            AnimatedContent(
+                targetState = contentKey,
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(150)) },
+                label = "appShellContent",
+            ) { key ->
+                when (key) {
+                    "translator" -> TranslatorScreen(
+                        controller = viewModel.translatorController,
+                        onOpenAiSettings = { navigateTo("ai-settings") },
+                        onBack = { navigateBack() },
                     )
-                    AdblockDnsSettingsScreen(
-                        controller = viewModel.dnsAdblockController,
-                        internalDnsEnabled = viewModel.dnsAdblockController.state.value.config.internalDnsEnabled,
-                        onInternalDnsChange = { on ->
-                            viewModel.updateSettings(
-                                viewModel.settings.copy(internalDnsEnabled = on),
-                            )
-                        },
-                        proxyActive = viewModel.proxySettings.enabled,
-                        onUpdateFilters = { viewModel.refreshFilters() },
-                        filterMessage = viewModel.filterUpdateMessage,
+                    "ai-settings" -> AiSettingsScreen(
+                        controller = viewModel.translatorController,
+                        onBack = { navigateBack() },
                     )
-                }
-                "bookmarks" -> Column(Modifier.fillMaxSize()) {
-                    TopAppBar(
-                        title = { Text("Bookmark") },
-                        navigationIcon = {
-                            IconButton(onClick = { navigateBack() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                            }
-                        },
+                    "proxy" -> ProxySettingsScreen(
+                        settings = viewModel.proxySettings,
+                        webViewSupported = viewModel.proxyWebViewSupported,
+                        onSave = { next -> viewModel.updateProxySettings(next) },
+                        onTest = { current -> viewModel.proxyController.testProxy(current) },
+                        onBack = { navigateBack() },
                     )
-                    BookmarksScreen(
-                        bookmarks = viewModel.bookmarks,
-                        onOpen = { bookmark ->
-                            viewModel.browserController.openTab(bookmark.url)
-                            routePath = ""
-                            section = AppSection.BROWSER
-                        },
-                        onDelete = { bookmark -> viewModel.removeBookmark(bookmark.url) },
-                    )
-                }
-                "browser-settings" -> Column(Modifier.fillMaxSize()) {
-                    TopAppBar(
-                        title = { Text("Pengaturan Browser") },
-                        navigationIcon = {
-                            IconButton(onClick = { navigateBack() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                            }
-                        },
-                    )
-                    BrowserSettingsScreen(
-                        settings = viewModel.settings,
-                        onDesktopModeChange = { enabled ->
-                            viewModel.updateSettings(viewModel.settings.copy(desktopMode = enabled))
-                        },
-                        onAutoHideChange = { enabled ->
-                            viewModel.updateSettings(viewModel.settings.copy(autoHideToolbar = enabled))
-                        },
-                        onSearchEngineChange = { id ->
-                            viewModel.updateSettings(viewModel.settings.copy(searchEngineId = id))
-                        },
-                    )
-                }
-                "pengaturan" -> Column(Modifier.fillMaxSize()) {
-                    TopAppBar(
-                        title = { Text("Pengaturan Browser") },
-                        navigationIcon = {
-                            IconButton(onClick = { navigateBack() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                            }
-                        },
-                    )
-                    SettingsRouteContent(
-                        viewModel = viewModel,
-                        showTitle = false,
-                        onOpenRoute = { navigateTo(it) },
-                    )
-                }
-                null -> when (section) {
-                    AppSection.BROWSER -> BrowserScreen(
+                    "adblock-dns", "ublockdns", "ublock" -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "Adblock & DNS", onBack = { navigateBack() })
+                        AdblockDnsSettingsScreen(
+                            controller = viewModel.dnsAdblockController,
+                            internalDnsEnabled = viewModel.dnsAdblockController.state.value.config.internalDnsEnabled,
+                            onInternalDnsChange = { on ->
+                                viewModel.updateSettings(
+                                    viewModel.settings.copy(internalDnsEnabled = on),
+                                )
+                            },
+                            proxyActive = viewModel.proxySettings.enabled,
+                            onUpdateFilters = { viewModel.refreshFilters() },
+                            filterMessage = viewModel.filterUpdateMessage,
+                        )
+                    }
+                    "bookmarks" -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "Bookmark", onBack = { navigateBack() })
+                        BookmarksScreen(
+                            bookmarks = viewModel.bookmarks,
+                            onOpen = { bookmark ->
+                                viewModel.browserController.openTab(bookmark.url)
+                                routePath = ""
+                                section = AppSection.BROWSER
+                            },
+                            onDelete = { bookmark -> viewModel.removeBookmark(bookmark.url) },
+                        )
+                    }
+                    "browser-settings" -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "Pengaturan Browser", onBack = { navigateBack() })
+                        BrowserSettingsScreen(
+                            settings = viewModel.settings,
+                            onDesktopModeChange = { enabled ->
+                                viewModel.updateSettings(viewModel.settings.copy(desktopMode = enabled))
+                            },
+                            onAutoHideChange = { enabled ->
+                                viewModel.updateSettings(viewModel.settings.copy(autoHideToolbar = enabled))
+                            },
+                            onSearchEngineChange = { id ->
+                                viewModel.updateSettings(viewModel.settings.copy(searchEngineId = id))
+                            },
+                            onThemeModeChange = { mode ->
+                                viewModel.updateSettings(viewModel.settings.copy(themeMode = mode.id))
+                            },
+                            onDynamicColorChange = { enabled ->
+                                viewModel.updateSettings(viewModel.settings.copy(dynamicColor = enabled))
+                            },
+                            onShowTabStripChange = { enabled ->
+                                viewModel.updateSettings(viewModel.settings.copy(showTabStrip = enabled))
+                            },
+                        )
+                    }
+                    "pengaturan" -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "Pengaturan", onBack = { navigateBack() })
+                        SettingsRouteContent(
+                            viewModel = viewModel,
+                            showTitle = false,
+                            onOpenRoute = { navigateTo(it) },
+                        )
+                    }
+                    AppSection.BROWSER.name -> BrowserScreen(
                         controller = viewModel.browserController,
                         settings = viewModel.settings,
                         pageTranslator = viewModel.pageTranslatorController,
@@ -231,10 +241,12 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         onOpenSettings = { navigateTo("pengaturan") },
                         onOpenHistory = {
                             viewModel.refreshHistory()
+                            bottomBarVisible = true
                             section = AppSection.HISTORY
                         },
                         onOpenDownloads = {
                             viewModel.refreshDownloads()
+                            bottomBarVisible = true
                             section = AppSection.DOWNLOADS
                         },
                         bookmarks = viewModel.bookmarks,
@@ -247,9 +259,10 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         internalDnsFetcher = viewModel.internalDnsFetchClient,
                         onOpenAdblockDns = { navigateTo("adblock-dns") },
                         onOpenProxy = { navigateTo("proxy") },
+                        onBottomBarVisibilityChange = { visible -> bottomBarVisible = visible },
                     )
 
-                    AppSection.DOWNLOADS -> DownloadsScreen(
+                    AppSection.DOWNLOADS.name -> DownloadsScreen(
                         downloads = viewModel.downloads,
                         onRemove = { id ->
                             viewModel.downloadStore.remove(id)
@@ -261,10 +274,11 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         },
                     )
 
-                    AppSection.HISTORY -> HistoryScreen(
+                    AppSection.HISTORY.name -> HistoryScreen(
                         entries = viewModel.history,
                         onOpen = { entry ->
                             viewModel.browserController.openTab(entry.url)
+                            bottomBarVisible = true
                             section = AppSection.BROWSER
                         },
                         onRemove = { entry ->
@@ -277,26 +291,32 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                         },
                     )
 
-                    AppSection.SETTINGS -> SettingsRouteContent(
+                    AppSection.SETTINGS.name -> SettingsRouteContent(
                         viewModel = viewModel,
                         showTitle = true,
                         onOpenRoute = { navigateTo(it) },
                     )
-                }
-                else -> Column(Modifier.fillMaxSize()) {
-                    TopAppBar(
-                        title = { Text("Komik Browser") },
-                        navigationIcon = {
-                            IconButton(onClick = { navigateBack() }) {
-                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
-                            }
-                        },
-                    )
-                    RoutePlaceholder(activeRoute)
+                    else -> Column(Modifier.fillMaxSize()) {
+                        SecondaryTopBar(title = "Komik Browser", onBack = { navigateBack() })
+                        RoutePlaceholder(key)
+                    }
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SecondaryTopBar(title: String, onBack: () -> Unit) {
+    TopAppBar(
+        title = { Text(title) },
+        navigationIcon = {
+            IconButton(onClick = onBack, modifier = Modifier.testTag("topbar-back")) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Kembali")
+            }
+        },
+    )
 }
 
 @Composable
@@ -316,6 +336,12 @@ private fun SettingsRouteContent(
         onOpenBrowserSettings = { onOpenRoute("browser-settings") },
         onOpenBookmarks = { onOpenRoute("bookmarks") },
         onOpenAdblockDns = { onOpenRoute("adblock-dns") },
+        onThemeModeChange = { mode ->
+            viewModel.updateSettings(viewModel.settings.copy(themeMode = mode.id))
+        },
+        onDynamicColorChange = { enabled ->
+            viewModel.updateSettings(viewModel.settings.copy(dynamicColor = enabled))
+        },
         showTitle = showTitle,
     )
 }

@@ -149,6 +149,7 @@ fun BrowserScreen(
     internalDnsFetcher: InternalDnsFetchClient? = null,
     onOpenAdblockDns: () -> Unit = {},
     onOpenProxy: () -> Unit = {},
+    onBottomBarVisibilityChange: (Boolean) -> Unit = {},
 ) {
     val state by controller.tabs.collectAsState()
     val activeTab = state.activeTab
@@ -249,9 +250,16 @@ fun BrowserScreen(
         }
     }
 
+    fun setToolbarVisible(visible: Boolean) {
+        if (toolbarVisible != visible) {
+            toolbarVisible = visible
+            onBottomBarVisibilityChange(visible)
+        }
+    }
+
     LaunchedEffect(activeTab?.id) {
         findState = FindInPageState()
-        toolbarVisible = true
+        setToolbarVisible(true)
         translationSessions?.onTabActivated(activeTab?.id)
     }
 
@@ -998,14 +1006,16 @@ fun BrowserScreen(
         view.setOnScrollChangeListener { _, _, scrollY, _, _ ->
             scrollPositions[tabId] = scrollY
             if (snackbarHostState == null) controller.setScrollY(tabId, scrollY)
-            if (settings.autoHideToolbar && tabId == controller.tabs.value.activeTabId) {
+            if (tabId == controller.tabs.value.activeTabId) {
                 val delta = scrollY - lastScrollY
-                if (scrollY <= 8) {
-                    toolbarVisible = true
+                if (!settings.autoHideToolbar) {
+                    setToolbarVisible(true)
+                } else if (scrollY <= 8) {
+                    setToolbarVisible(true)
                 } else if (delta > 24) {
-                    toolbarVisible = false
+                    setToolbarVisible(false)
                 } else if (delta < -24) {
-                    toolbarVisible = true
+                    setToolbarVisible(true)
                 }
             }
             lastScrollY = scrollY
