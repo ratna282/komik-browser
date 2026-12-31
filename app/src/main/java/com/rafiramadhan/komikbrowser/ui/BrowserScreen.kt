@@ -26,6 +26,9 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -40,11 +43,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,6 +61,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -119,6 +127,7 @@ import com.rafiramadhan.komikbrowser.ui.browser.BrowserToolbar
 import com.rafiramadhan.komikbrowser.ui.browser.FindInPageBar
 import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
 import com.rafiramadhan.komikbrowser.ui.browser.TabSwitcherSheet
+import com.rafiramadhan.komikbrowser.ui.components.DomainMonogram
 import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -185,6 +194,8 @@ fun BrowserScreen(
     var customView by remember { mutableStateOf<View?>(null) }
     var findState by remember { mutableStateOf(FindInPageState()) }
     var toolbarVisible by remember { mutableStateOf(true) }
+    var readingMode by rememberSaveable { mutableStateOf(false) }
+    var warningDismissed by remember { mutableStateOf(false) }
     var lastScrollY by remember { mutableIntStateOf(0) }
 
     val openTxtLauncher = rememberLauncherForActivityResult(
@@ -253,8 +264,15 @@ fun BrowserScreen(
     fun setToolbarVisible(visible: Boolean) {
         if (toolbarVisible != visible) {
             toolbarVisible = visible
-            onBottomBarVisibilityChange(visible)
         }
+    }
+
+    LaunchedEffect(toolbarVisible, readingMode) {
+        onBottomBarVisibilityChange(toolbarVisible && !readingMode)
+    }
+
+    LaunchedEffect(adblockState.config.enabled, adblockState.dnsHealthy) {
+        warningDismissed = false
     }
 
     LaunchedEffect(activeTab?.id) {
@@ -656,6 +674,10 @@ fun BrowserScreen(
         }
     }
 
+    BackHandler(enabled = readingMode) {
+        readingMode = false
+    }
+
     LaunchedEffect(pageState.translations, pageState.applied, activeTab?.id) {
         val translations = pageState.translations
         if (translations != null && !pageState.applied &&
@@ -1053,22 +1075,33 @@ fun BrowserScreen(
     }
 
     Column(Modifier.fillMaxSize()) {
-        LazyRow(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(state.tabs, key = { it.id }) { tab ->
-                TabChip(
-                    tab = tab,
-                    selected = tab.id == state.activeTabId,
-                    onSelect = { controller.selectTab(tab.id) },
-                    onClose = { closeTabWithUndo(tab.id) },
-                )
+        AnimatedVisibility(visible = settings.showTabStrip && toolbarVisible && !readingMode) {
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                items(state.tabs, key = { it.id }) { tab ->
+                    TabChip(
+                        tab = tab,
+                        selected = tab.id == state.activeTabId,
+                        onSelect = { controller.selectTab(tab.id) },
+                        onClose = { closeTabWithUndo(tab.id) },
+                    )
+                }
+                item(key = "tab-strip-add") {
+                    IconButton(
+                        onClick = { controller.openTab() },
+                        modifier = Modifier.size(48.dp).testTag("tab-strip-add"),
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Tab baru")
+                    }
+                }
             }
         }
 
-        AnimatedVisibility(visible = toolbarVisible) {
+        AnimatedVisibility(visible = toolbarVisible && !readingMode) {
             BrowserToolbar(
                 address = address,
                 onAddressChange = { address = it },
@@ -1105,6 +1138,21 @@ fun BrowserScreen(
                     if (tab?.url != null) onToggleBookmark(tab.url, tab.title)
                 },
                 onTabsClick = { showTabs = true },
+                siteHost = hostOf(activeTab?.url),
+                adblockEnabled = adblockState.config.enabled,
+                siteWhitelisted = hostOf(activeTab?.url)?.let { host -> adblock?.isWhitelisted(host) } == true,
+                onToggleSiteWhitelist = {
+                    hostOf(activeTab?.url)?.let { host -> adblock?.toggleSiteWhitelist(host) }
+                },
+                onOpenAdblockSettings = onOpenAdblockDns,
+                onOpenUrl = { url -> navigateActive(url) },
+                bookmarks = bookmarks,
+                recentHistory = recentHistory,
+                onNewTab = { controller.openTab() },
+                onReadingMode = {
+                    menuOpen = false
+                    readingMode = true
+                },
             ) {
                 DropdownMenuItem(
                     text = { Text("Terjemahkan") },
@@ -1123,6 +1171,14 @@ fun BrowserScreen(
                         findState = FindInPageState(open = true)
                     },
                     modifier = Modifier.testTag("menu-find-in-page"),
+                )
+                DropdownMenuItem(
+                    text = { Text("Layar penuh baca") },
+                    onClick = {
+                        menuOpen = false
+                        readingMode = true
+                    },
+                    modifier = Modifier.testTag("menu-reading-mode"),
                 )
                 DropdownMenuItem(
                     text = {
@@ -1235,21 +1291,51 @@ fun BrowserScreen(
             }
         }
 
-        if (adblockState.config.enabled && !adblockState.dnsHealthy) {
+        if (adblockState.config.enabled && !adblockState.dnsHealthy && !warningDismissed) {
             Surface(
                 color = MaterialTheme.colorScheme.errorContainer,
-                modifier = Modifier.fillMaxWidth().testTag("adblock-warning"),
+                contentColor = MaterialTheme.colorScheme.onErrorContainer,
+                shape = MaterialTheme.shapes.medium,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("adblock-warning"),
             ) {
-                Text(
-                    "DNS Adblock gagal dihubungi. Mode longgar aktif: iklan mungkin lolos.",
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onErrorContainer,
-                )
+                Row(
+                    modifier = Modifier.padding(start = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        Icons.Default.WarningAmber,
+                        contentDescription = null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Text(
+                        "DNS Adblock gagal dihubungi. Mode longgar aktif: iklan mungkin lolos.",
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                    TextButton(
+                        onClick = { onOpenAdblockDns() },
+                        modifier = Modifier.testTag("adblock-warning-fix"),
+                    ) {
+                        Text("Perbaiki")
+                    }
+                    IconButton(
+                        onClick = { warningDismissed = true },
+                        modifier = Modifier.testTag("adblock-warning-close"),
+                    ) {
+                        Icon(Icons.Default.Close, contentDescription = "Tutup peringatan")
+                    }
+                }
             }
         }
 
-        if (findState.open) {
+        AnimatedVisibility(
+            visible = findState.open,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(150)),
+        ) {
             FindInPageBar(
                 state = findState,
                 onQueryChange = { query ->
@@ -1421,6 +1507,32 @@ fun BrowserScreen(
                     modifier = Modifier.align(Alignment.BottomCenter),
                 )
             }
+
+            if (readingMode) {
+                Surface(
+                    onClick = { readingMode = false },
+                    shape = RoundedCornerShape(50),
+                    color = MaterialTheme.colorScheme.inverseSurface.copy(alpha = 0.72f),
+                    contentColor = MaterialTheme.colorScheme.inverseOnSurface,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 16.dp)
+                        .testTag("exit-reading-mode"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text("Keluar layar penuh", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+            }
         }
     }
 
@@ -1492,17 +1604,28 @@ private fun TabChip(
     onSelect: () -> Unit,
     onClose: () -> Unit,
 ) {
-    val container = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface
-    val contentColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+    val container = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
     Surface(
         onClick = onSelect,
         color = container,
         contentColor = contentColor,
-        shape = MaterialTheme.shapes.medium,
-        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        shape = RoundedCornerShape(50),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+        ),
     ) {
         Row(
-            modifier = Modifier.heightIn(min = 40.dp).padding(start = 12.dp),
+            modifier = Modifier.heightIn(min = 48.dp).padding(start = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (tab.isPrivate) {
@@ -1511,17 +1634,26 @@ private fun TabChip(
                     contentDescription = "Tab pribadi",
                     modifier = Modifier.size(16.dp),
                 )
-                Spacer(Modifier.width(4.dp))
+            } else {
+                DomainMonogram(
+                    urlOrTitle = tab.url ?: tab.title,
+                    size = 16.dp,
+                )
             }
+            Spacer(Modifier.width(6.dp))
             Text(
                 tab.title,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f, fill = false),
+                modifier = Modifier.weight(1f, fill = false).widthIn(max = 150.dp),
             )
-            IconButton(onClick = onClose, modifier = Modifier.size(40.dp)) {
-                Icon(Icons.Default.Close, contentDescription = "Tutup tab ${tab.title}")
+            IconButton(onClick = onClose, modifier = Modifier.size(48.dp)) {
+                Icon(
+                    Icons.Default.Close,
+                    contentDescription = "Tutup tab ${tab.title}",
+                    modifier = Modifier.size(18.dp),
+                )
             }
         }
     }
