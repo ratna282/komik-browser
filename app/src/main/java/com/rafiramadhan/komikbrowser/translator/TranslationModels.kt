@@ -81,6 +81,25 @@ data class PageTextTranslation(val index: Int, val original: String, val transla
 
 enum class PageTranslationMode { TEXT, IMAGE, ALL }
 
+enum class ScanTrigger {
+    PAGE_FINISHED, SPA_ROUTE, DOM_SETTLE, MUTATION, SCROLL, MANUAL, RELOAD, TOGGLE_ON, BACK_FORWARD, NEXT_CHAPTER
+}
+
+enum class ScanStopReason { DONE, CANCELLED, STALE_GENERATION, ERROR, EMPTY_PASS }
+
+data class ScanDiagnostics(
+    val url: String = "",
+    val loadGeneration: Int = 0,
+    val lastTrigger: ScanTrigger? = null,
+    val scannedNodes: Int = 0,
+    val skipped: Map<String, Int> = emptyMap(),
+    val initialChunks: Int = 0,
+    val totalChunks: Int = 0,
+    val completedChunks: Int = 0,
+    val failedChunks: Int = 0,
+    val stopReason: ScanStopReason? = null,
+)
+
 data class PageTranslationState(
     val mode: PageTranslationMode = PageTranslationMode.TEXT,
     val isLoading: Boolean = false,
@@ -118,6 +137,10 @@ data class PageTranslationState(
     val cacheEntryCount: Int = 0,
     val aiConfigured: Boolean = true,
     val nonVisionModel: Boolean = false,
+    val failedChunks: Int = 0,
+    val isScanningText: Boolean = false,
+    val scanDiagnostics: ScanDiagnostics? = null,
+    val loadGeneration: Int = 0,
 )
 
 data class TranslatorUiState(

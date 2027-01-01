@@ -748,4 +748,259 @@ class PageTranslationControllerTest {
         controller.setTabPaused(false)
         assertFalse(controller.state.value.tabPaused)
     }
+
+    @Test fun appendPassGrowsTotalChunksWithoutRetranslatingEarlierBatches() = runTest {
+        val controller = newController()
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/ch1")
+        val first = (0 until 100).map { ScannedTextBlock(it, "Blok $it") }
+        gateway.pageResults.add(List(40) { "EN-$it" })
+        gateway.pageResults.add(List(40) { "EN-${it + 40}" })
+        gateway.pageResults.add(List(20) { "EN-${it + 80}" })
+        assertEquals(100, controller.appendScannedBlocks(gen, first, ScanTrigger.PAGE_FINISHED, "https://x/ch1"))
+        advanceUntilIdle()
+        assertEquals(3, gateway.pageCalls.size)
+        assertEquals(3, controller.state.value.progressTotal)
+        assertEquals(3, controller.state.value.progressChunk)
+
+        val second = (100 until 165).map { ScannedTextBlock(it, "Blok $it") }
+        gateway.pageResults.add(List(40) { "EN-${it + 100}" })
+        gateway.pageResults.add(List(25) { "EN-${it + 140}" })
+        assertEquals(65, controller.appendScannedBlocks(gen, second, ScanTrigger.DOM_SETTLE, "https://x/ch1"))
+        advanceUntilIdle()
+
+        assertEquals(5, gateway.pageCalls.size)
+        assertEquals((100 until 140).map { "Blok $it" }, gateway.pageCalls[3].second)
+        assertEquals((140 until 165).map { "Blok $it" }, gateway.pageCalls[4].second)
+        val state = controller.state.value
+        assertEquals(5, state.progressTotal)
+        assertEquals(5, state.progressChunk)
+        assertEquals((0 until 165).toList(), state.translations!!.map { it.index })
+        assertEquals("EN-164", state.translations!!.last().translated)
+        assertNull(state.error)
+        assertFalse(state.isLoading)
+    }
+
+    @Test fun appendWithNoBlocksMakesZeroGatewayCalls() = runTest {
+        val controller = newController()
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/a")
+        assertEquals(0, controller.appendScannedBlocks(gen, emptyList()))
+        advanceUntilIdle()
+        assertTrue(gateway.pageCalls.isEmpty())
+        assertEquals(0, controller.state.value.progressTotal)
+    }
+
+    @Test fun appendRejectsStaleGenerationAndNonContiguousIds() = runTest {
+        val controller = newController()
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/a")
+        assertEquals(0, controller.appendScannedBlocks(gen + 1, listOf(ScannedTextBlock(0, "A"))))
+        assertEquals(-1, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "A"), ScannedTextBlock(2, "C"))))
+        assertEquals(-1, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(1, "B"))))
+        assertTrue(controller.state.value.textBlocks.isEmpty())
+        gateway.pageResults.add(listOf("A", "B"))
+        assertEquals(2, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "A"), ScannedTextBlock(1, "B"))))
+        advanceUntilIdle()
+        assertEquals(listOf("A", "B"), controller.state.value.textBlocks)
+        assertEquals(2, controller.state.value.translations!!.size)
+    }
+
+    @Test fun failedChunkDoesNotStopLaterChunksAndRetryOnlyResendsFailedChunk() = runTest {
+        var call = 0
+        val requests = mutableListOf<List<String>>()
+        val gw = object : AiGateway by gateway {
+            override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
+                call++
+                requests += blocks
+                if (call == 2) throw AiException("HTTP 500: chunk 2")
+                return blocks.map { "OK-$it" }
+            }
+        }
+        val controller = PageTranslationController(this, settingsStore, gw, loader)
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/a")
+        val blocks = (0 until 120).map { ScannedTextBlock(it, "B$it") }
+        controller.appendScannedBlocks(gen, blocks)
+        advanceUntilIdle()
+
+        var state = controller.state.value
+        assertEquals(3, requests.size)
+        assertEquals(1, state.failedChunks)
+        assertEquals(1, state.textWarnings)
+        assertEquals("HTTP 500: chunk 2", state.error)
+        assertEquals(80, state.translations!!.size)
+        assertFalse(state.translations!!.any { it.index in 40..79 })
+
+        controller.retryFailedTextChunks()
+        advanceUntilIdle()
+
+        state = controller.state.value
+        assertEquals(4, requests.size)
+        assertEquals((40 until 80).map { "B$it" }, requests[3])
+        assertEquals(0, state.failedChunks)
+        assertEquals(0, state.textWarnings)
+        assertNull(state.error)
+        assertEquals((0 until 120).toList(), state.translations!!.map { it.index })
+        assertFalse(state.isLoading)
+    }
+
+    @Test fun appendDoesNotInvalidateInFlightChunkAndRestoreBlocksAppend() = runTest {
+        val controller = newController()
+        controller.setAutoTranslate(true)
+        val gen = controller.beginLoad(ScanTrigger.PAGE_FINISHED, "https://x/ch1")
+        gateway.pageGate = CompletableDeferred()
+        gateway.pageResults.add(listOf("A-EN"))
+        gateway.pageResults.add(listOf("B-EN"))
+        assertEquals(1, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "A"))))
+        runCurrent()
+        assertTrue(controller.state.value.isLoading)
+        assertEquals(1, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(1, "B"))))
+        gateway.pageGate!!.complete(Unit)
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(2, state.translations!!.size)
+        assertEquals(listOf("A-EN", "B-EN"), state.translations!!.map { it.translated })
+        assertEquals(2, gateway.pageCalls.size)
+
+        controller.restore()
+        assertTrue(controller.state.value.restoredForCurrentLoad)
+        assertEquals(0, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(2, "C"))))
+
+        val gen2 = controller.beginLoad(ScanTrigger.NEXT_CHAPTER, "https://x/ch2")
+        assertFalse(controller.state.value.restoredForCurrentLoad)
+        assertEquals(1, controller.appendScannedBlocks(gen2, listOf(ScannedTextBlock(0, "C"))))
+    }
+
+    @Test fun cachedChunksCompleteWithoutGatewayCallAndGrowProgress() = runTest {
+        val cache = TranslationCache()
+        cache.putText(cache.textKey("Halo", "Indonesia", "", "plan", TranslationCache.PROMPT_VERSION), "Hello")
+        cache.putText(cache.textKey("Dunia", "Indonesia", "", "plan", TranslationCache.PROMPT_VERSION), "World")
+        val controller = newController(cache)
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/a")
+        controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "Halo"), ScannedTextBlock(1, "Dunia")))
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertTrue(gateway.pageCalls.isEmpty())
+        assertEquals(1, state.progressTotal)
+        assertEquals(1, state.progressChunk)
+        assertEquals(listOf("Hello", "World"), state.translations!!.map { it.translated })
+        assertEquals(0, state.failedChunks)
+        assertEquals(0, state.textWarnings)
+        assertNull(state.error)
+        assertEquals(2, state.sessionCacheHits)
+        assertFalse(state.isLoading)
+    }
+
+    @Test fun beginLoadAndRestartPreserveTabPausedAndSessionCounters() = runTest {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        gateway.pageResult = listOf("Hello")
+        controller.translateText()
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.sessionRequests)
+        val cacheBefore = controller.state.value.sessionCacheHits
+
+        controller.setTabPaused(true)
+        val gen = controller.beginLoad(ScanTrigger.NEXT_CHAPTER, "https://x/ch2")
+        var state = controller.state.value
+        assertTrue(state.tabPaused)
+        assertEquals(1, state.sessionRequests)
+        assertEquals(cacheBefore, state.sessionCacheHits)
+        assertFalse(state.isLoading)
+        assertTrue(state.textBlocks.isEmpty())
+        assertEquals(0, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "Baru"))))
+
+        controller.restartTranslation()
+        state = controller.state.value
+        assertTrue(state.tabPaused)
+        assertEquals(1, state.sessionRequests)
+        assertEquals(cacheBefore, state.sessionCacheHits)
+    }
+
+    @Test fun textWarningsResetsOnNewLoadAndAfterSuccessfulRetranslate() = runTest {
+        val controller = newController()
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/a")
+        gateway.pageError = AiException("HTTP 500: rusak")
+        controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "Rusak")))
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.failedChunks)
+        assertEquals(1, controller.state.value.textWarnings)
+
+        controller.onTextBlocks(listOf("Bab baru"))
+        var state = controller.state.value
+        assertEquals(0, state.textWarnings)
+        assertEquals(0, state.failedChunks)
+        assertNull(state.error)
+
+        gateway.pageError = null
+        gateway.pageResult = listOf("New chapter")
+        controller.translateText()
+        advanceUntilIdle()
+        state = controller.state.value
+        assertEquals(0, state.textWarnings)
+        assertEquals(0, state.failedChunks)
+        assertNull(state.error)
+
+        val genB = controller.beginLoad(ScanTrigger.NEXT_CHAPTER, "https://x/b")
+        gateway.pageError = AiException("HTTP 500: lagi")
+        controller.appendScannedBlocks(genB, listOf(ScannedTextBlock(0, "Lagi")))
+        advanceUntilIdle()
+        assertEquals(1, controller.state.value.failedChunks)
+
+        val genC = controller.beginLoad(ScanTrigger.NEXT_CHAPTER, "https://x/c")
+        assertNull(controller.state.value.error)
+        assertEquals(0, controller.state.value.textWarnings)
+        assertEquals(0, controller.state.value.failedChunks)
+        gateway.pageError = null
+        gateway.pageResult = listOf("Sukses")
+        controller.appendScannedBlocks(genC, listOf(ScannedTextBlock(0, "Sukses")))
+        advanceUntilIdle()
+        state = controller.state.value
+        assertEquals(0, state.textWarnings)
+        assertEquals(0, state.failedChunks)
+        assertNull(state.error)
+    }
+
+    @Test fun diagnosticsTrackTriggerStatsStopReasonAndCounts() = runTest {
+        val controller = newController()
+        val gen = controller.beginLoad(ScanTrigger.MANUAL, "https://x/a")
+        controller.setScanningText(gen, true)
+        gateway.pageResult = listOf("Halo!")
+        controller.appendScannedBlocks(
+            generation = gen,
+            blocks = listOf(ScannedTextBlock(0, "Halo")),
+            trigger = ScanTrigger.DOM_SETTLE,
+            url = "https://x/a",
+            stats = ScanStats(
+                scanned = 10,
+                skipped = mapOf("hidden" to 2),
+                dirty = 1,
+                replaced = 4,
+                appliedTotal = 8,
+                excludedChrome = 1,
+            ),
+        )
+        controller.markScanStopped(gen, ScanStopReason.DONE)
+        advanceUntilIdle()
+
+        val state = controller.state.value
+        assertEquals(gen, state.loadGeneration)
+        assertFalse(state.isScanningText)
+        val diag = state.scanDiagnostics!!
+        assertEquals("https://x/a", diag.url)
+        assertEquals(gen, diag.loadGeneration)
+        assertEquals(ScanTrigger.DOM_SETTLE, diag.lastTrigger)
+        assertEquals(10, diag.scannedNodes)
+        assertEquals(2, diag.skipped["hidden"])
+        assertEquals(1, diag.totalChunks)
+        assertEquals(1, diag.completedChunks)
+        assertEquals(0, diag.failedChunks)
+        assertEquals(ScanStopReason.DONE, diag.stopReason)
+
+        val gen2 = controller.beginLoad(ScanTrigger.NEXT_CHAPTER, "https://x/b")
+        controller.setScanningText(gen, false)
+        controller.markScanStopped(gen, ScanStopReason.ERROR)
+        assertEquals(gen2, controller.state.value.loadGeneration)
+        assertEquals(ScanTrigger.NEXT_CHAPTER, controller.state.value.scanDiagnostics!!.lastTrigger)
+        assertEquals(0, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "Basi"))))
+    }
 }

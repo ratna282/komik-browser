@@ -34,6 +34,19 @@ class PageTranslationController(
     private val _state = MutableStateFlow(initialState())
     val state: StateFlow<PageTranslationState> = _state.asStateFlow()
 
+    private enum class TextChunkStatus { PENDING, IN_FLIGHT, DONE, FAILED }
+
+    private data class QueuedTextChunk(
+        val chunk: TextChunk,
+        var status: TextChunkStatus = TextChunkStatus.PENDING,
+        var error: String? = null,
+    )
+
+    private val textQueue = mutableListOf<QueuedTextChunk>()
+    private val translationsById = linkedMapOf<Int, String>()
+    private var loadGenerationCounter = 0
+    val loadGeneration: Int get() = _state.value.loadGeneration
+
     private var textVersion = 0
     private var imageVersion = 0
     private var textJob: Job? = null
@@ -166,10 +179,177 @@ class PageTranslationController(
         _state.update { it.copy(autoTranslate = settingsStore.load().autoTranslatePages) }
     }
 
+    /**
+     * Reset aman untuk load/chapter baru: batalkan job dan kosongkan hasil teks/gambar,
+     * tetapi pertahankan `tabPaused`, penghitung sesi, dan field turunan pengaturan.
+     */
+    fun beginLoad(trigger: ScanTrigger = ScanTrigger.PAGE_FINISHED, url: String? = null): Int {
+        invalidatePending()
+        loadGenerationCounter++
+        val gen = loadGenerationCounter
+        textQueue.clear()
+        translationsById.clear()
+        _state.update { s ->
+            s.copy(
+                loadGeneration = gen,
+                textBlocks = emptyList(),
+                translations = null,
+                applied = false,
+                error = null,
+                isLoading = false,
+                isPlainText = false,
+                progressChunk = 0,
+                progressTotal = 0,
+                failedChunks = 0,
+                textWarnings = 0,
+                restoredForCurrentLoad = false,
+                isScanningText = false,
+                scanDiagnostics = ScanDiagnostics(
+                    url = url.orEmpty(),
+                    loadGeneration = gen,
+                    lastTrigger = trigger,
+                ),
+                images = emptyList(),
+                imageItems = emptyList(),
+                selectedImage = null,
+                selectedImageBytes = null,
+                imageResult = null,
+                imageBatchRunning = false,
+                imageProgressTotal = 0,
+                imageProgressDone = 0,
+                imageProgressFailed = 0,
+                peekOriginal = false,
+                isThrottledToSingle = false,
+                sessionRequests = sessionRequests.get(),
+                sessionCacheHits = sessionCacheHits.get(),
+                cacheEntryCount = cache?.entryCount() ?: 0,
+            )
+        }
+        return gen
+    }
+
     /** Mengulang terjemahan dari awal: batalkan job lalu reset status. */
     fun restartTranslation() {
-        invalidatePending()
-        _state.value = initialState()
+        beginLoad(ScanTrigger.RELOAD)
+    }
+
+    fun setScanningText(generation: Int, scanning: Boolean) {
+        if (generation != _state.value.loadGeneration) return
+        _state.update { it.copy(isScanningText = scanning) }
+    }
+
+    fun markScanStopped(generation: Int, reason: ScanStopReason) {
+        if (generation != _state.value.loadGeneration) return
+        _state.update { s ->
+            s.copy(
+                isScanningText = false,
+                scanDiagnostics = (s.scanDiagnostics ?: ScanDiagnostics(loadGeneration = generation))
+                    .copy(stopReason = reason),
+            )
+        }
+    }
+
+    /** Tambahkan blok hasil scan incremental; hanya blok baru yang diterjemahkan. */
+    fun appendScannedBlocks(
+        generation: Int,
+        blocks: List<ScannedTextBlock>,
+        trigger: ScanTrigger = ScanTrigger.DOM_SETTLE,
+        url: String? = null,
+        stats: ScanStats? = null,
+    ): Int {
+        if (generation != _state.value.loadGeneration) return 0
+        val current = _state.value
+        if (current.tabPaused || current.restoredForCurrentLoad || current.isPlainText) return 0
+        val expectedStart = current.textBlocks.size
+        blocks.forEachIndexed { index, block ->
+            if (block.id != expectedStart + index) return -1
+        }
+        if (blocks.isEmpty()) {
+            _state.update { s ->
+                s.copy(
+                    scanDiagnostics = mergeDiagnostics(
+                        s.scanDiagnostics, generation, trigger, url, stats,
+                        totalChunks = textQueue.size,
+                        done = textQueue.count { it.status == TextChunkStatus.DONE },
+                        failed = textQueue.count { it.status == TextChunkStatus.FAILED },
+                    ),
+                )
+            }
+            return 0
+        }
+        val texts = blocks.map { it.text }
+        val previousTail = current.textBlocks
+            .takeLast(PageTextChunker.MAX_CONTEXT_LINES)
+            .flatMap { it.split('\n') }
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .takeLast(PageTextChunker.MAX_CONTEXT_LINES)
+        val rawChunks = PageTextChunker.chunk(texts).mapIndexed { index, chunk ->
+            if (index == 0 && previousTail.isNotEmpty()) chunk.copy(context = previousTail) else chunk
+        }
+        val ai = settingsStore.load().ai
+        rawChunks.forEach { chunk ->
+            val absolute = chunk.copy(
+                indices = chunk.indices.map { expectedStart + it },
+                blocks = chunk.blocks,
+            )
+            enqueueChunk(absolute, ai, bypassCache = false)
+        }
+        val done = textQueue.count { it.status == TextChunkStatus.DONE }
+        val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
+        val hasPending = textQueue.any { it.status == TextChunkStatus.PENDING }
+        val workerActive = textJob?.isActive == true
+        val version = textVersion
+        _state.update { s ->
+            val newBlocks = s.textBlocks + texts
+            s.copy(
+                textBlocks = newBlocks,
+                translations = if (translationsById.isEmpty()) null else pairsOf(newBlocks, translationsById),
+                applied = false,
+                error = if (translationsById.isNotEmpty()) null else s.error,
+                isLoading = hasPending || workerActive,
+                progressTotal = textQueue.size,
+                progressChunk = done,
+                failedChunks = failed,
+                textWarnings = failed,
+                scanDiagnostics = mergeDiagnostics(
+                    s.scanDiagnostics, generation, trigger, url, stats,
+                    totalChunks = textQueue.size,
+                    done = done,
+                    failed = failed,
+                ),
+            )
+        }
+        syncSessionCounters()
+        if (hasPending) startTextWorker(version)
+        return blocks.size
+    }
+
+    private fun mergeDiagnostics(
+        base: ScanDiagnostics?,
+        generation: Int,
+        trigger: ScanTrigger,
+        url: String?,
+        stats: ScanStats?,
+        totalChunks: Int,
+        done: Int,
+        failed: Int,
+    ): ScanDiagnostics {
+        val d = base ?: ScanDiagnostics(loadGeneration = generation)
+        val mergedSkipped = LinkedHashMap(d.skipped)
+        stats?.skipped?.forEach { (k, v) -> mergedSkipped[k] = (mergedSkipped[k] ?: 0) + v }
+        val firstScan = d.totalChunks == 0 && d.initialChunks == 0
+        return d.copy(
+            url = url?.takeIf { it.isNotEmpty() } ?: d.url,
+            loadGeneration = generation,
+            lastTrigger = trigger,
+            scannedNodes = d.scannedNodes + (stats?.scanned ?: 0),
+            skipped = mergedSkipped,
+            initialChunks = if (firstScan) totalChunks else d.initialChunks,
+            totalChunks = totalChunks,
+            completedChunks = done,
+            failedChunks = failed,
+        )
     }
 
     private fun invalidateText() {
@@ -237,6 +417,8 @@ class PageTranslationController(
 
     fun onTextBlocks(blocks: List<String>, plainText: Boolean = false) {
         invalidateText()
+        textQueue.clear()
+        translationsById.clear()
         _state.update {
             it.copy(
                 textBlocks = blocks,
@@ -249,6 +431,10 @@ class PageTranslationController(
                 readerZoom = if (plainText) it.readerZoom else 100,
                 progressChunk = 0,
                 progressTotal = 0,
+                failedChunks = 0,
+                textWarnings = 0,
+                isScanningText = false,
+                scanDiagnostics = null,
             )
         }
     }
@@ -278,62 +464,115 @@ class PageTranslationController(
         }
         val version = textVersion
         val ai = settingsStore.load().ai
-        val cached = linkedMapOf<Int, String>()
-        val missing = mutableListOf<Int>()
-        blocks.forEachIndexed { index, block ->
-            val hit = if (bypassCache) null else cache?.let { it.getText(textKeyFor(it, block, ai)) }
-            if (!hit.isNullOrBlank()) {
-                cached[index] = hit
-                sessionCacheHits.incrementAndGet()
-            } else {
-                missing += index
-            }
-        }
+        textQueue.clear()
+        translationsById.clear()
+        PageTextChunker.chunk(blocks).forEach { chunk -> enqueueChunk(chunk, ai, bypassCache) }
         syncSessionCounters()
-        if (missing.isEmpty()) {
-            _state.update {
-                it.copy(
-                    isLoading = false,
-                    error = null,
-                    translations = pairsOf(blocks, cached),
-                    applied = false,
-                    progressChunk = 1,
-                    progressTotal = 1,
-                )
+        val done = textQueue.count { it.status == TextChunkStatus.DONE }
+        val allDone = textQueue.all { it.status == TextChunkStatus.DONE }
+        _state.update { s ->
+            s.copy(
+                isLoading = !allDone,
+                error = null,
+                failedChunks = 0,
+                textWarnings = 0,
+                translations = if (translationsById.isEmpty()) null else pairsOf(blocks, translationsById),
+                applied = false,
+                progressChunk = done,
+                progressTotal = textQueue.size,
+                scanDiagnostics = s.scanDiagnostics?.copy(
+                    totalChunks = textQueue.size,
+                    completedChunks = done,
+                    failedChunks = 0,
+                ),
+            )
+        }
+        if (allDone) {
+            if (translationsById.isEmpty()) {
+                _state.update { it.copy(error = "Tidak ada teks yang diterjemahkan.") }
             }
             return
         }
-        val chunks = PageTextChunker.chunk(missing.map { blocks[it] }).map { chunk ->
-            TextChunk(chunk.indices.map { missing[it] }, chunk.blocks)
+        startTextWorker(version)
+    }
+
+    /** "Ulangi Gagal" teks: hanya chunk berstatus FAILED yang diulang. */
+    fun retryFailedTextChunks() {
+        if (textQueue.none { it.status == TextChunkStatus.FAILED }) return
+        textQueue.forEach {
+            if (it.status == TextChunkStatus.FAILED) {
+                it.status = TextChunkStatus.PENDING
+                it.error = null
+            }
         }
+        val version = textVersion
         _state.update {
             it.copy(
                 isLoading = true,
                 error = null,
-                translations = if (cached.isEmpty()) null else pairsOf(blocks, cached),
-                applied = false,
-                progressChunk = 0,
-                progressTotal = chunks.size,
+                failedChunks = 0,
+                textWarnings = 0,
             )
         }
+        startTextWorker(version)
+    }
+
+    /** Isi cache untuk blok yang sudah ada; sisanya jadi chunk PENDING. */
+    private fun enqueueChunk(chunk: TextChunk, ai: com.rafiramadhan.komikbrowser.settings.AiSettings, bypassCache: Boolean) {
+        val missingIndices = mutableListOf<Int>()
+        val missingBlocks = mutableListOf<String>()
+        chunk.indices.forEachIndexed { local, index ->
+            val block = chunk.blocks.getOrNull(local) ?: return@forEachIndexed
+            val hit = if (bypassCache) null else cache?.let { it.getText(textKeyFor(it, block, ai)) }
+            if (!hit.isNullOrBlank()) {
+                translationsById[index] = hit
+                sessionCacheHits.incrementAndGet()
+            } else {
+                missingIndices += index
+                missingBlocks += block
+            }
+        }
+        if (missingIndices.isEmpty()) {
+            textQueue += QueuedTextChunk(chunk.copy(indices = emptyList(), blocks = emptyList()), TextChunkStatus.DONE)
+        } else {
+            textQueue += QueuedTextChunk(
+                chunk.copy(indices = missingIndices, blocks = missingBlocks),
+                TextChunkStatus.PENDING,
+            )
+        }
+    }
+
+    private fun startTextWorker(version: Int) {
+        if (textJob?.isActive == true) return
         textJob = scope.launch {
-            val accumulated = linkedMapOf<Int, String>()
-            accumulated.putAll(cached)
-            var warnings = 0
-            var lastChunkError: String? = null
             try {
-                chunks.forEachIndexed { chunkIndex, chunk ->
+                while (true) {
+                    if (version != textVersion) return@launch
+                    val queued = textQueue.firstOrNull { it.status == TextChunkStatus.PENDING } ?: break
+                    queued.status = TextChunkStatus.IN_FLIGHT
                     sessionRequests.incrementAndGet()
+                    val ai = settingsStore.load().ai
                     val result = try {
-                        translateChunkAdaptive(ai, chunk, allowSplit = true)
+                        translateChunkAdaptive(ai, queued.chunk, allowSplit = true)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
-                        // Satu chunk gagal: catat peringatan, lanjut ke chunk berikutnya.
-                        warnings++
-                        lastChunkError = e.message ?: GENERIC_ERROR
-                        _state.update {
-                            if (version == textVersion) it.copy(textWarnings = warnings) else it
+                        if (version == textVersion) {
+                            queued.status = TextChunkStatus.FAILED
+                            queued.error = e.message ?: GENERIC_ERROR
+                            val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
+                            _state.update { s ->
+                                if (version != textVersion) {
+                                    s
+                                } else {
+                                    s.copy(
+                                        failedChunks = failed,
+                                        textWarnings = failed,
+                                        error = queued.error,
+                                        scanDiagnostics = s.scanDiagnostics?.copy(failedChunks = failed),
+                                    )
+                                }
+                            }
                         }
                         null
                     }
@@ -342,50 +581,71 @@ class PageTranslationController(
                     if (result != null) {
                         result.forEachIndexed { localIndex, translated ->
                             val text = translated?.trim()
-                            val originalIndex = chunk.indices.getOrNull(localIndex)
-                            if (originalIndex == null || originalIndex !in blocks.indices || text.isNullOrEmpty()) {
+                            val originalIndex = queued.chunk.indices.getOrNull(localIndex)
+                            val originalBlock = queued.chunk.blocks.getOrNull(localIndex)
+                            if (originalIndex == null || originalBlock == null || text.isNullOrEmpty()) {
                                 return@forEachIndexed
                             }
-                            accumulated[originalIndex] = text
-                            cache?.putText(textKeyFor(cache, blocks[originalIndex], ai), text)
+                            translationsById[originalIndex] = text
+                            cache?.putText(textKeyFor(cache, originalBlock, ai), text)
                         }
-                        val pairs = pairsOf(blocks, accumulated)
-                        _state.update {
-                            it.copy(
-                                translations = pairs,
-                                applied = false,
-                                progressChunk = chunkIndex + 1,
-                            )
-                        }
+                        queued.status = TextChunkStatus.DONE
+                        queued.error = null
                         syncSessionCounters()
+                        val done = textQueue.count { it.status == TextChunkStatus.DONE }
+                        val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
+                        _state.update { s ->
+                            if (version != textVersion) {
+                                s
+                            } else {
+                                s.copy(
+                                    translations = pairsOf(s.textBlocks, translationsById),
+                                    applied = false,
+                                    progressChunk = done,
+                                    progressTotal = textQueue.size,
+                                    failedChunks = failed,
+                                    textWarnings = failed,
+                                    scanDiagnostics = s.scanDiagnostics?.copy(
+                                        completedChunks = done,
+                                        failedChunks = failed,
+                                    ),
+                                )
+                            }
+                        }
                     }
                 }
-                if (version != textVersion) return@launch
-                if (accumulated.isEmpty()) {
-                    _state.update {
-                        it.copy(
-                            error = lastChunkError ?: "Tidak ada teks yang diterjemahkan.",
-                            translations = null,
-                            textWarnings = warnings,
-                        )
-                    }
-                } else if (warnings > 0) {
-                    _state.update { it.copy(error = lastChunkError, textWarnings = warnings) }
-                } else if (_state.value.error != null) {
-                    _state.update { it.copy(error = null) }
-                }
+                if (version == textVersion) finishTextWorker()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 if (version == textVersion) {
-                    _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
-                }
-            } finally {
-                if (version == textVersion) {
                     textJob = null
-                    _state.update { it.copy(isLoading = false) }
+                    _state.update { it.copy(isLoading = false, error = e.message ?: GENERIC_ERROR) }
                 }
             }
+        }
+    }
+
+    private fun finishTextWorker() {
+        textJob = null
+        val done = textQueue.count { it.status == TextChunkStatus.DONE }
+        val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
+        val lastError = textQueue.lastOrNull { it.status == TextChunkStatus.FAILED && it.error != null }?.error
+        _state.update { s ->
+            s.copy(
+                isLoading = false,
+                failedChunks = failed,
+                textWarnings = failed,
+                progressChunk = done,
+                progressTotal = textQueue.size,
+                translations = if (translationsById.isEmpty()) null else pairsOf(s.textBlocks, translationsById),
+                error = when {
+                    failed > 0 -> lastError ?: s.error
+                    translationsById.isEmpty() && textQueue.isNotEmpty() -> "Tidak ada teks yang diterjemahkan."
+                    else -> null
+                },
+                scanDiagnostics = s.scanDiagnostics?.copy(completedChunks = done, failedChunks = failed),
+            )
         }
     }
 
