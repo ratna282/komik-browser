@@ -94,7 +94,8 @@ class TranslationSessionManagerTest {
         assertTrue(a.controller.state.value.isLoading)
 
         manager.onTabActivated("tab-b")
-        assertEquals(PageTranslationMode.IMAGE, b.controller.state.value.mode)
+        // Mode kini mengikuti setting bersama secara live (desain §8), tetapi hasil/antrean tetap per tab.
+        assertEquals(PageTranslationMode.TEXT, b.controller.state.value.mode)
         assertTrue(a.controller.state.value.isLoading)
 
         gate.complete(Unit)
