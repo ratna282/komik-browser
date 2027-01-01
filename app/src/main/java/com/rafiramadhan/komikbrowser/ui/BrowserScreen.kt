@@ -1820,8 +1820,8 @@ fun BrowserScreen(
                         val cookie = runCatching {
                             CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
                         }.getOrNull()
-                        if (s.mode != PageTranslationMode.IMAGE && s.textBlocks.isNotEmpty() && !s.isLoading) {
-                            translator.translateText()
+                        if (s.mode != PageTranslationMode.IMAGE && !s.isLoading) {
+                            translator.retryFailedTextChunks()
                         }
                         if (s.mode != PageTranslationMode.TEXT && s.imageProgressFailed > 0 && !s.imageBatchRunning) {
                             translator.retryFailedImages(

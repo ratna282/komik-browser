@@ -54,9 +54,12 @@ class AiSettingsScreenTest {
     private class FakeGateway : AiGateway {
         var testError: Exception? = null
         var testedSettings: AiSettings? = null
+        val modelsCalls = mutableListOf<Pair<String, String>>()
 
-        override suspend fun listModels(baseUrl: String, apiKey: String): List<String> =
-            listOf("plan", "mimo-v2.5")
+        override suspend fun listModels(baseUrl: String, apiKey: String): List<String> {
+            modelsCalls += baseUrl to apiKey
+            return listOf("plan", "mimo-v2.5")
+        }
 
         override suspend fun translateText(settings: AiSettings, text: String): String = text
         override suspend fun translateImage(
@@ -205,6 +208,22 @@ class AiSettingsScreenTest {
         assertEquals("mimo-v2.5", controller.state.value.ai.model)
         assertEquals("mimo-v2.5", settingsStore.load().ai.model)
         assertEquals(1, backCount)
+    }
+
+    @Test fun loadModelsUsesEditedEndpointFields() {
+        launch()
+
+        compose.onNodeWithTag("ai-base-url").performScrollTo().performTextReplacement("https://draft.test/v1")
+        compose.onNodeWithTag("ai-api-key").performScrollTo().performTextReplacement("key-draft")
+        compose.onNodeWithTag("ai-load-models").performScrollTo().performClick()
+        compose.waitForIdle()
+
+        assertEquals("https://draft.test/v1" to "key-draft", gateway.modelsCalls.single())
+        compose.onNodeWithText("mimo-v2.5").assertExists()
+
+        compose.onNodeWithTag("ai-base-url").performScrollTo().performTextReplacement("https://lain.test/v1")
+        compose.waitForIdle()
+        compose.onNodeWithText("mimo-v2.5").assertDoesNotExist()
     }
 
     @Test fun reopeningAiSettingsShowsNewModel() {

@@ -122,7 +122,11 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
                 ) {
                     OutlinedTextField(
                         value = baseUrl,
-                        onValueChange = { baseUrl = it; validationError = null },
+                        onValueChange = {
+                            baseUrl = it
+                            validationError = null
+                            controller.clearAvailableModels()
+                        },
                         label = { Text("Base URL") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("ai-base-url"),
@@ -154,7 +158,7 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
                     RowButtons(
                         loading = state.isLoading,
                         testing = state.isTestingConnection,
-                        onLoadModels = { controller.loadModels() },
+                        onLoadModels = { controller.loadModels(baseUrl.trim(), apiKey.trim()) },
                         onTest = {
                             val error = validate(requireTarget = false)
                             validationError = error
@@ -208,7 +212,7 @@ fun AiSettingsScreen(controller: TranslatorController, onBack: () -> Unit) {
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth().testTag("ai-model"),
                     )
-                    if (state.availableModels.isNotEmpty()) {
+                    if (state.availableModels.isNotEmpty() && state.modelsBaseUrl == baseUrl.trim()) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

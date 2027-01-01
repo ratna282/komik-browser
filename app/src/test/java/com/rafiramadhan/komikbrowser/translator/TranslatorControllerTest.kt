@@ -4,9 +4,11 @@ import com.rafiramadhan.komikbrowser.settings.AiSettings
 import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -40,6 +42,8 @@ class TranslatorControllerTest {
         val textCalls = mutableListOf<String>()
         val imageCalls = mutableListOf<ImageCall>()
         val modelsCalls = mutableListOf<Pair<String, String>>()
+        val modelsResults = ArrayDeque<List<String>>()
+        val modelsGates = ArrayDeque<CompletableDeferred<Unit>>()
         val connectionCalls = mutableListOf<AiSettings>()
         var connectionError: Exception? = null
         var connectionDelayMs = 0L
@@ -59,8 +63,10 @@ class TranslatorControllerTest {
 
         override suspend fun listModels(baseUrl: String, apiKey: String): List<String> {
             modelsCalls += baseUrl to apiKey
+            val result = modelsResults.removeFirstOrNull() ?: modelsResult
+            modelsGates.removeFirstOrNull()?.await()
             modelsError?.let { throw it }
-            return modelsResult
+            return result
         }
 
         override suspend fun translateText(settings: AiSettings, text: String): String {
@@ -210,6 +216,48 @@ class TranslatorControllerTest {
         advanceUntilIdle()
 
         assertEquals("Gagal ambil model", controller.state.value.error)
+        assertFalse(controller.state.value.isLoading)
+    }
+
+    @Test fun loadModelsUsesDraftEndpointInsteadOfSavedSettings() = runTest {
+        settingsStore.save(BrowserSettings(ai = AiSettings(baseUrl = "http://A/v1", apiKey = "keyA")))
+        val controller = newController()
+
+        controller.loadModels("http://B/v1", "keyB")
+        advanceUntilIdle()
+
+        assertEquals("http://B/v1" to "keyB", gateway.modelsCalls.single())
+        assertEquals("http://B/v1", controller.state.value.modelsBaseUrl)
+        assertEquals(listOf("plan"), controller.state.value.availableModels)
+        assertEquals("http://A/v1", settingsStore.state.value.ai.baseUrl)
+    }
+
+    @Test fun loadModelsClearsStaleModelsAndIgnoresOlderResponse() = runTest {
+        val controller = newController()
+        gateway.modelsResults.addLast(listOf("lama"))
+        controller.loadModels("http://A/v1", "keyA")
+        advanceUntilIdle()
+        assertEquals(listOf("lama"), controller.state.value.availableModels)
+
+        val olderGate = CompletableDeferred<Unit>()
+        gateway.modelsResults.addLast(listOf("tengah"))
+        gateway.modelsGates.addLast(olderGate)
+        controller.loadModels("http://B/v1", "keyB")
+        runCurrent()
+        assertTrue("daftar lama harus langsung dikosongkan", controller.state.value.availableModels.isEmpty())
+        assertNull(controller.state.value.modelsBaseUrl)
+
+        gateway.modelsResults.addLast(listOf("baru"))
+        controller.loadModels("http://C/v1", "keyC")
+        advanceUntilIdle()
+        assertEquals(listOf("baru"), controller.state.value.availableModels)
+        assertEquals("http://C/v1", controller.state.value.modelsBaseUrl)
+        assertFalse(controller.state.value.isLoading)
+
+        olderGate.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("respons lama tidak boleh menimpa", listOf("baru"), controller.state.value.availableModels)
+        assertEquals("http://C/v1", controller.state.value.modelsBaseUrl)
         assertFalse(controller.state.value.isLoading)
     }
 

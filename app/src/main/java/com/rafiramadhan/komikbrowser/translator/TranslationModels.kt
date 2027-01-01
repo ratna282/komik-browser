@@ -150,6 +150,7 @@ data class TranslatorUiState(
     val error: String? = null,
     val textResult: String? = null,
     val availableModels: List<String> = emptyList(),
+    val modelsBaseUrl: String? = null,
     val selectedImage: PickedImage? = null,
     val blocks: List<TranslationBlock>? = null,
     val isTestingConnection: Boolean = false,

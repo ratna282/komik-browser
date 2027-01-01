@@ -27,7 +27,13 @@ class TranslatorController(
     init {
         settingsScope.launch {
             settingsStore.state.collect { settings ->
-                _state.update { it.copy(ai = settings.ai) }
+                _state.update { s ->
+                    if (s.ai.baseUrl != settings.ai.baseUrl) {
+                        s.copy(ai = settings.ai, availableModels = emptyList(), modelsBaseUrl = null)
+                    } else {
+                        s.copy(ai = settings.ai)
+                    }
+                }
             }
         }
     }
@@ -41,23 +47,45 @@ class TranslatorController(
         _state.update { it.copy(ai = next) }
     }
 
-    fun loadModels() {
-        _state.update { it.copy(isLoading = true, error = null) }
+    private var modelLoadGeneration = 0
+
+    fun loadModels(
+        baseUrl: String = settingsStore.state.value.ai.baseUrl,
+        apiKey: String = settingsStore.state.value.ai.apiKey,
+    ) {
+        val generation = ++modelLoadGeneration
+        _state.update {
+            it.copy(
+                isLoading = true,
+                error = null,
+                availableModels = emptyList(),
+                modelsBaseUrl = null,
+            )
+        }
         scope.launch {
             try {
-                val ai = _state.value.ai
-                val models = gateway.listModels(ai.baseUrl, ai.apiKey)
-                _state.update { it.copy(availableModels = models) }
+                val models = gateway.listModels(baseUrl, apiKey)
+                if (generation == modelLoadGeneration) {
+                    _state.update {
+                        it.copy(availableModels = models, modelsBaseUrl = baseUrl, error = null)
+                    }
+                }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: AiException) {
-                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
             } catch (e: Exception) {
-                _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+                if (generation == modelLoadGeneration) {
+                    _state.update { it.copy(error = e.message ?: GENERIC_ERROR) }
+                }
             } finally {
-                _state.update { it.copy(isLoading = false) }
+                if (generation == modelLoadGeneration) {
+                    _state.update { it.copy(isLoading = false) }
+                }
             }
         }
+    }
+
+    fun clearAvailableModels() {
+        _state.update { it.copy(availableModels = emptyList(), modelsBaseUrl = null) }
     }
 
     fun translateText(text: String) {
