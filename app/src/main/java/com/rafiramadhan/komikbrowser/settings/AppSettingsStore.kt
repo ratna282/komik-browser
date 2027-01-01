@@ -1,5 +1,8 @@
 package com.rafiramadhan.komikbrowser.settings
 
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 
 data class AiSettings(
@@ -35,13 +38,28 @@ data class BrowserSettings(
 )
 
 class AppSettingsStore(private val store: KeyValueStore) {
-    fun load(): BrowserSettings {
-        val raw = store.getString(KEY) ?: return BrowserSettings()
-        return runCatching { decode(JSONObject(raw)) }.getOrDefault(BrowserSettings())
-    }
+    private val _state = MutableStateFlow(loadFromStore())
+    val state: StateFlow<BrowserSettings> = _state.asStateFlow()
 
+    fun load(): BrowserSettings = _state.value
+
+    @Synchronized
     fun save(settings: BrowserSettings) {
         store.putString(KEY, encode(settings).toString())
+        _state.value = settings
+    }
+
+    /** Ubah setting secara atomik dari nilai terbaru (aman dari lost update). */
+    @Synchronized
+    fun update(transform: (BrowserSettings) -> BrowserSettings): BrowserSettings {
+        val next = transform(_state.value)
+        save(next)
+        return next
+    }
+
+    private fun loadFromStore(): BrowserSettings {
+        val raw = store.getString(KEY) ?: return BrowserSettings()
+        return runCatching { decode(JSONObject(raw)) }.getOrDefault(BrowserSettings())
     }
 
     private fun encode(settings: BrowserSettings): JSONObject = JSONObject()

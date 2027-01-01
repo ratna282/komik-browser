@@ -51,6 +51,7 @@ import com.rafiramadhan.komikbrowser.update.UpdateInstaller
 import com.rafiramadhan.komikbrowser.update.UpdateRepository
 import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
@@ -83,6 +84,9 @@ class AppViewModel(
     val proxyWebViewSupported: Boolean get() = proxyController.webViewSupported()
 
     init {
+        viewModelScope.launch {
+            settingsStore.state.collect { settings = it }
+        }
         dnsAdblockStorage.migrateLegacyBrowserSettings(settings.dohUrl, settings.adblockEnabled)
         proxyController.apply(proxySettings)
     }
@@ -202,9 +206,12 @@ class AppViewModel(
         }
     }
 
+    fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
+        settings = settingsStore.update(transform)
+    }
+
     fun updateSettings(next: BrowserSettings) {
-        settings = next
-        settingsStore.save(next)
+        settings = settingsStore.update { next }
     }
 
     fun updateProxySettings(next: ProxySettings) {

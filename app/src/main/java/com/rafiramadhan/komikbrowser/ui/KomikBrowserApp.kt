@@ -146,7 +146,7 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
                 recentHistory = viewModel.history,
                 onOpenBookmarks = { navigateTo("bookmarks") },
                 onOpenBrowserSettings = { navigateTo("browser-settings") },
-                onSettingsChange = { next -> viewModel.updateSettings(next) },
+                onSettingsChange = { transform -> viewModel.updateSettings(transform) },
                 onToggleBookmark = { url, title -> viewModel.toggleBookmark(url, title) },
                 adblock = viewModel.dnsAdblockController,
                 internalDnsFetcher = viewModel.internalDnsFetchClient,
@@ -238,7 +238,7 @@ private fun SecondaryRouteHost(
                 controller = viewModel.dnsAdblockController,
                 internalDnsEnabled = viewModel.dnsAdblockController.state.value.config.internalDnsEnabled,
                 onInternalDnsChange = { on ->
-                    viewModel.updateSettings(viewModel.settings.copy(internalDnsEnabled = on))
+                    viewModel.updateSettings { it.copy(internalDnsEnabled = on) }
                 },
                 proxyActive = viewModel.proxySettings.enabled,
             )
@@ -257,22 +257,22 @@ private fun SecondaryRouteHost(
             BrowserSettingsScreen(
                 settings = viewModel.settings,
                 onDesktopModeChange = { enabled ->
-                    viewModel.updateSettings(viewModel.settings.copy(desktopMode = enabled))
+                    viewModel.updateSettings { it.copy(desktopMode = enabled) }
                 },
                 onAutoHideChange = { enabled ->
-                    viewModel.updateSettings(viewModel.settings.copy(autoHideToolbar = enabled))
+                    viewModel.updateSettings { it.copy(autoHideToolbar = enabled) }
                 },
                 onSearchEngineChange = { id ->
-                    viewModel.updateSettings(viewModel.settings.copy(searchEngineId = id))
+                    viewModel.updateSettings { it.copy(searchEngineId = id) }
                 },
                 onThemeModeChange = { mode ->
-                    viewModel.updateSettings(viewModel.settings.copy(themeMode = mode.id))
+                    viewModel.updateSettings { it.copy(themeMode = mode.id) }
                 },
                 onDynamicColorChange = { enabled ->
-                    viewModel.updateSettings(viewModel.settings.copy(dynamicColor = enabled))
+                    viewModel.updateSettings { it.copy(dynamicColor = enabled) }
                 },
                 onShowTabStripChange = { enabled ->
-                    viewModel.updateSettings(viewModel.settings.copy(showTabStrip = enabled))
+                    viewModel.updateSettings { it.copy(showTabStrip = enabled) }
                 },
             )
         }
@@ -352,7 +352,7 @@ private fun SettingsRouteContent(
     SettingsScreen(
         settings = viewModel.settings,
         onSearchEngineChange = { id ->
-            viewModel.updateSettings(viewModel.settings.copy(searchEngineId = id))
+            viewModel.updateSettings { it.copy(searchEngineId = id) }
         },
         onOpenProxy = { onOpenRoute("proxy") },
         onOpenAiSettings = { onOpenRoute("ai-settings") },
@@ -365,10 +365,10 @@ private fun SettingsRouteContent(
         adblockBlockedCount = adblockState.blockedCount,
         dnsEnabled = adblockState.config.enabled,
         onThemeModeChange = { mode ->
-            viewModel.updateSettings(viewModel.settings.copy(themeMode = mode.id))
+            viewModel.updateSettings { it.copy(themeMode = mode.id) }
         },
         onDynamicColorChange = { enabled ->
-            viewModel.updateSettings(viewModel.settings.copy(dynamicColor = enabled))
+            viewModel.updateSettings { it.copy(dynamicColor = enabled) }
         },
         showTitle = showTitle,
         proxyEnabled = viewModel.proxySettings.enabled,

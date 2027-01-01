@@ -1,5 +1,10 @@
 package com.rafiramadhan.komikbrowser.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -38,6 +43,7 @@ class AiSettingsScreenTest {
     private val store = InMemoryKeyValueStore()
     private val settingsStore = AppSettingsStore(store)
     private var backCount = 0
+    private var reopen: () -> Unit = {}
 
     @After fun tearDown() {
         scope.cancel()
@@ -84,9 +90,13 @@ class AiSettingsScreenTest {
             ),
         )
         val controller = TranslatorController(scope, settingsStore, gateway)
+        var generation by mutableIntStateOf(0)
+        reopen = { generation++ }
         compose.setContent {
             KomikBrowserTheme {
-                AiSettingsScreen(controller = controller, onBack = { backCount++ })
+                key(generation) {
+                    AiSettingsScreen(controller = controller, onBack = { backCount++ })
+                }
             }
         }
         return controller
@@ -195,5 +205,18 @@ class AiSettingsScreenTest {
         assertEquals("mimo-v2.5", controller.state.value.ai.model)
         assertEquals("mimo-v2.5", settingsStore.load().ai.model)
         assertEquals(1, backCount)
+    }
+
+    @Test fun reopeningAiSettingsShowsNewModel() {
+        val controller = launch()
+
+        compose.onNodeWithTag("ai-model").performScrollTo().performTextReplacement("glm-5.3")
+        compose.onNodeWithTag("ai-save").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals("glm-5.3", controller.state.value.ai.model)
+
+        compose.runOnIdle { reopen() }
+        compose.waitForIdle()
+        compose.onNodeWithTag("ai-model").assertTextContains("glm-5.3")
     }
 }

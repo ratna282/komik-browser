@@ -7,10 +7,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
@@ -40,6 +43,7 @@ class PageTranslationController(
         val chunk: TextChunk,
         var status: TextChunkStatus = TextChunkStatus.PENDING,
         var error: String? = null,
+        val bypassCache: Boolean = false,
     )
 
     private val textQueue = mutableListOf<QueuedTextChunk>()
@@ -57,8 +61,36 @@ class PageTranslationController(
     private val sessionRequests = AtomicInteger(0)
     private val sessionCacheHits = AtomicInteger(0)
 
+    private val settingsScope = CoroutineScope(scope.coroutineContext + SupervisorJob())
+
     init {
         _state.update { it.copy(cacheEntryCount = cache?.entryCount() ?: 0) }
+        applySettings(settingsStore.state.value)
+        settingsScope.launch {
+            settingsStore.state.collect { settings -> applySettings(settings) }
+        }
+    }
+
+    /** Sinkronkan field turunan dari store tanpa menyentuh hasil/progress yang sedang berjalan. */
+    private fun applySettings(settings: com.rafiramadhan.komikbrowser.settings.BrowserSettings) {
+        val mode = runCatching { PageTranslationMode.valueOf(settings.translationMode) }
+            .getOrDefault(PageTranslationMode.TEXT)
+        val ai = settings.ai
+        _state.update { s ->
+            s.copy(
+                mode = mode,
+                visibleOnly = settings.translationVisibleOnly,
+                autoTranslate = settings.autoTranslatePages,
+                readerTheme = settings.readerTheme,
+                readerZoom = settings.readerZoom.coerceIn(MIN_ZOOM, MAX_ZOOM),
+                imageConcurrency = settings.imageConcurrency.coerceIn(1, 2),
+                includeUiAttributes = settings.includeUiAttributes,
+                translateTitle = settings.translateTitle,
+                skipLikelyNonComic = settings.skipLikelyNonComic,
+                aiConfigured = ai.apiKey.isNotBlank() && ai.model.isNotBlank() && ai.baseUrl.isNotBlank(),
+                nonVisionModel = isNonVisionModel(ai.model),
+            )
+        }
     }
 
     private fun syncSessionCounters() {
@@ -117,6 +149,7 @@ class PageTranslationController(
     fun close() {
         invalidatePending()
         backgroundPaused = true
+        settingsScope.cancel()
         _state.update { it.copy(isLoading = false, imageBatchRunning = false) }
     }
 
@@ -155,7 +188,7 @@ class PageTranslationController(
     }
 
     private fun updateSettings(transform: (com.rafiramadhan.komikbrowser.settings.BrowserSettings) -> com.rafiramadhan.komikbrowser.settings.BrowserSettings) {
-        settingsStore.save(transform(settingsStore.load()))
+        settingsStore.update(transform)
     }
 
     /** Hook lifecycle: jeda pemrosesan gambar di tab latar belakang. */
@@ -176,7 +209,8 @@ class PageTranslationController(
 
     /** Membuka panel tanpa membatalkan/menghapus proses yang sedang berjalan. */
     fun attachOrOpenPanel() {
-        _state.update { it.copy(autoTranslate = settingsStore.load().autoTranslatePages) }
+        applySettings(settingsStore.state.value)
+        syncSessionCounters()
     }
 
     /**
@@ -287,13 +321,12 @@ class PageTranslationController(
         val rawChunks = PageTextChunker.chunk(texts).mapIndexed { index, chunk ->
             if (index == 0 && previousTail.isNotEmpty()) chunk.copy(context = previousTail) else chunk
         }
-        val ai = settingsStore.load().ai
         rawChunks.forEach { chunk ->
             val absolute = chunk.copy(
                 indices = chunk.indices.map { expectedStart + it },
                 blocks = chunk.blocks,
             )
-            enqueueChunk(absolute, ai, bypassCache = false)
+            enqueueChunk(absolute, bypassCache = false)
         }
         val done = textQueue.count { it.status == TextChunkStatus.DONE }
         val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
@@ -374,7 +407,7 @@ class PageTranslationController(
     }
 
     fun setAutoTranslate(on: Boolean) {
-        settingsStore.save(settingsStore.load().copy(autoTranslatePages = on))
+        settingsStore.update { it.copy(autoTranslatePages = on) }
         _state.update { it.copy(autoTranslate = on) }
     }
 
@@ -463,35 +496,26 @@ class PageTranslationController(
             return
         }
         val version = textVersion
-        val ai = settingsStore.load().ai
         textQueue.clear()
         translationsById.clear()
-        PageTextChunker.chunk(blocks).forEach { chunk -> enqueueChunk(chunk, ai, bypassCache) }
+        PageTextChunker.chunk(blocks).forEach { chunk -> enqueueChunk(chunk, bypassCache) }
         syncSessionCounters()
-        val done = textQueue.count { it.status == TextChunkStatus.DONE }
-        val allDone = textQueue.all { it.status == TextChunkStatus.DONE }
         _state.update { s ->
             s.copy(
-                isLoading = !allDone,
+                isLoading = textQueue.isNotEmpty(),
                 error = null,
                 failedChunks = 0,
                 textWarnings = 0,
-                translations = if (translationsById.isEmpty()) null else pairsOf(blocks, translationsById),
+                translations = null,
                 applied = false,
-                progressChunk = done,
+                progressChunk = 0,
                 progressTotal = textQueue.size,
                 scanDiagnostics = s.scanDiagnostics?.copy(
                     totalChunks = textQueue.size,
-                    completedChunks = done,
+                    completedChunks = 0,
                     failedChunks = 0,
                 ),
             )
-        }
-        if (allDone) {
-            if (translationsById.isEmpty()) {
-                _state.update { it.copy(error = "Tidak ada teks yang diterjemahkan.") }
-            }
-            return
         }
         startTextWorker(version)
     }
@@ -517,29 +541,8 @@ class PageTranslationController(
         startTextWorker(version)
     }
 
-    /** Isi cache untuk blok yang sudah ada; sisanya jadi chunk PENDING. */
-    private fun enqueueChunk(chunk: TextChunk, ai: com.rafiramadhan.komikbrowser.settings.AiSettings, bypassCache: Boolean) {
-        val missingIndices = mutableListOf<Int>()
-        val missingBlocks = mutableListOf<String>()
-        chunk.indices.forEachIndexed { local, index ->
-            val block = chunk.blocks.getOrNull(local) ?: return@forEachIndexed
-            val hit = if (bypassCache) null else cache?.let { it.getText(textKeyFor(it, block, ai)) }
-            if (!hit.isNullOrBlank()) {
-                translationsById[index] = hit
-                sessionCacheHits.incrementAndGet()
-            } else {
-                missingIndices += index
-                missingBlocks += block
-            }
-        }
-        if (missingIndices.isEmpty()) {
-            textQueue += QueuedTextChunk(chunk.copy(indices = emptyList(), blocks = emptyList()), TextChunkStatus.DONE)
-        } else {
-            textQueue += QueuedTextChunk(
-                chunk.copy(indices = missingIndices, blocks = missingBlocks),
-                TextChunkStatus.PENDING,
-            )
-        }
+    private fun enqueueChunk(chunk: TextChunk, bypassCache: Boolean) {
+        textQueue += QueuedTextChunk(chunk, TextChunkStatus.PENDING, bypassCache = bypassCache)
     }
 
     private fun startTextWorker(version: Int) {
@@ -550,45 +553,69 @@ class PageTranslationController(
                     if (version != textVersion) return@launch
                     val queued = textQueue.firstOrNull { it.status == TextChunkStatus.PENDING } ?: break
                     queued.status = TextChunkStatus.IN_FLIGHT
-                    sessionRequests.incrementAndGet()
-                    val ai = settingsStore.load().ai
-                    val result = try {
-                        translateChunkAdaptive(ai, queued.chunk, allowSplit = true)
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        if (version == textVersion) {
-                            queued.status = TextChunkStatus.FAILED
-                            queued.error = e.message ?: GENERIC_ERROR
-                            val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
-                            _state.update { s ->
-                                if (version != textVersion) {
-                                    s
-                                } else {
-                                    s.copy(
-                                        failedChunks = failed,
-                                        textWarnings = failed,
-                                        error = queued.error,
-                                        scanDiagnostics = s.scanDiagnostics?.copy(failedChunks = failed),
-                                    )
+                    // Model/bahasa/gaya dibaca per chunk agar perubahan setting langsung berlaku.
+                    val ai = settingsStore.state.value.ai
+                    val missingIndices = mutableListOf<Int>()
+                    val missingBlocks = mutableListOf<String>()
+                    queued.chunk.indices.forEachIndexed { local, index ->
+                        val block = queued.chunk.blocks.getOrNull(local) ?: return@forEachIndexed
+                        val hit = if (queued.bypassCache) null else cache?.let { it.getText(textKeyFor(it, block, ai)) }
+                        if (!hit.isNullOrBlank()) {
+                            translationsById[index] = hit
+                            sessionCacheHits.incrementAndGet()
+                        } else {
+                            missingIndices += index
+                            missingBlocks += block
+                        }
+                    }
+                    var result: List<String?>? = null
+                    val allCached = missingIndices.isEmpty()
+                    if (!allCached) {
+                        sessionRequests.incrementAndGet()
+                        result = try {
+                            translateChunkAdaptive(
+                                ai,
+                                queued.chunk.copy(indices = missingIndices, blocks = missingBlocks),
+                                allowSplit = true,
+                            )
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            if (version == textVersion) {
+                                queued.status = TextChunkStatus.FAILED
+                                queued.error = e.message ?: GENERIC_ERROR
+                                val failed = textQueue.count { it.status == TextChunkStatus.FAILED }
+                                _state.update { s ->
+                                    if (version != textVersion) {
+                                        s
+                                    } else {
+                                        s.copy(
+                                            failedChunks = failed,
+                                            textWarnings = failed,
+                                            error = queued.error,
+                                            scanDiagnostics = s.scanDiagnostics?.copy(failedChunks = failed),
+                                        )
+                                    }
                                 }
                             }
+                            null
                         }
-                        null
                     }
                     syncSessionCounters()
                     if (version != textVersion) return@launch
                     if (result != null) {
                         result.forEachIndexed { localIndex, translated ->
                             val text = translated?.trim()
-                            val originalIndex = queued.chunk.indices.getOrNull(localIndex)
-                            val originalBlock = queued.chunk.blocks.getOrNull(localIndex)
+                            val originalIndex = missingIndices.getOrNull(localIndex)
+                            val originalBlock = missingBlocks.getOrNull(localIndex)
                             if (originalIndex == null || originalBlock == null || text.isNullOrEmpty()) {
                                 return@forEachIndexed
                             }
                             translationsById[originalIndex] = text
                             cache?.putText(textKeyFor(cache, originalBlock, ai), text)
                         }
+                    }
+                    if (allCached || result != null) {
                         queued.status = TextChunkStatus.DONE
                         queued.error = null
                         syncSessionCounters()
@@ -1034,7 +1061,7 @@ class PageTranslationController(
         bypassCache: Boolean = false,
     ): PageImageItem {
         return try {
-            val ai = settingsStore.load().ai
+            val ai = settingsStore.state.value.ai
             val loaded = imageLoader.load(image.src, referer, userAgent, cookie)
             val fullKey = cache?.let { imageKeyFor(it, loaded.bytes, ai) }
             val cachedFull = if (!bypassCache && cache != null && fullKey != null) cache.getImage(fullKey) else null
@@ -1095,7 +1122,8 @@ class PageTranslationController(
                         }
                         val darkArea = ImageSlicer.isDark(cropped)
                         val sliceBytes = compressJpeg(cropped)
-                        val sliceKey = cache?.let { imageKeyFor(it, sliceBytes, ai) }
+                        val sliceAi = settingsStore.state.value.ai
+                        val sliceKey = cache?.let { imageKeyFor(it, sliceBytes, sliceAi) }
                         val cachedSlice = if (!bypassCache && cache != null && sliceKey != null) cache.getImage(sliceKey) else null
                         val blocks = if (cachedSlice != null) {
                             sessionCacheHits.incrementAndGet()
@@ -1104,7 +1132,7 @@ class PageTranslationController(
                             sessionRequests.incrementAndGet()
                             // Timeout independen per slice (bukan satu batas untuk seluruh gambar).
                             val result = withTimeoutOrNull(imageTimeoutMs) {
-                                detector.detect(ai, sliceBytes, "image/jpeg", cropped.width, cropped.height)
+                                detector.detect(sliceAi, sliceBytes, "image/jpeg", cropped.width, cropped.height)
                             } ?: throw AiException(IMAGE_TIMEOUT_MESSAGE, "TIMEOUT")
                             val detected = if (result.hasText) result.blocks else emptyList()
                             if (cache != null && sliceKey != null) cache.putImage(sliceKey, detected)

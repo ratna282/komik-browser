@@ -186,7 +186,7 @@ fun BrowserScreen(
     onOpenDownloads: () -> Unit = {},
     onOpenBookmarks: () -> Unit = {},
     onOpenBrowserSettings: () -> Unit = {},
-    onSettingsChange: (BrowserSettings) -> Unit = {},
+    onSettingsChange: ((BrowserSettings) -> BrowserSettings) -> Unit = {},
     onToggleBookmark: (String, String) -> Unit = { _, _ -> },
     adblock: AdblockDnsController? = null,
     internalDnsFetcher: InternalDnsFetchClient? = null,
@@ -1556,7 +1556,7 @@ fun BrowserScreen(
                     },
                     onClick = {
                         menuOpen = false
-                        onSettingsChange(settings.copy(desktopMode = !settings.desktopMode))
+                        onSettingsChange { it.copy(desktopMode = !it.desktopMode) }
                         activeTab?.id?.let { forcedReloadTabs.add(it) }
                         activeWebView()?.reload()
                     },
