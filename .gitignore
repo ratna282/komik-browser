@@ -11,3 +11,4 @@ keystore.properties
 .superpowers/
 rust/browser_core/target/
 app/src/main/jniLibs/
+node_modules/

@@ -61,7 +61,9 @@ class PageTranslationController(
     private val sessionRequests = AtomicInteger(0)
     private val sessionCacheHits = AtomicInteger(0)
 
-    private val settingsScope = CoroutineScope(scope.coroutineContext + SupervisorJob())
+    private val settingsScope: CoroutineScope = CoroutineScope(scope.coroutineContext + SupervisorJob()).also { child ->
+        scope.coroutineContext[Job]?.invokeOnCompletion { child.cancel() }
+    }
 
     init {
         _state.update { it.copy(cacheEntryCount = cache?.entryCount() ?: 0) }
@@ -138,6 +140,11 @@ class PageTranslationController(
             }
         } else {
             _state.update { it.copy(tabPaused = false) }
+            val st = _state.value
+            if (!st.restoredForCurrentLoad && textQueue.any { it.status == TextChunkStatus.PENDING }) {
+                _state.update { it.copy(isLoading = true) }
+                startTextWorker(textVersion)
+            }
         }
     }
 
@@ -389,6 +396,7 @@ class PageTranslationController(
         textVersion++
         textJob?.cancel()
         textJob = null
+        textQueue.forEach { if (it.status == TextChunkStatus.IN_FLIGHT) it.status = TextChunkStatus.PENDING }
     }
 
     private fun invalidateImage() {
@@ -736,12 +744,18 @@ class PageTranslationController(
 
     fun restore() {
         invalidatePending()
+        textQueue.clear()
+        translationsById.clear()
         _state.update { state ->
             state.copy(
                 applied = false,
                 translations = null,
                 isLoading = false,
                 error = null,
+                failedChunks = 0,
+                textWarnings = 0,
+                isScanningText = false,
+                scanDiagnostics = null,
                 progressChunk = 0,
                 progressTotal = 0,
                 imageBatchRunning = false,

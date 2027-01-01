@@ -5,7 +5,9 @@ import com.rafiramadhan.komikbrowser.settings.AppSettingsStore
 import com.rafiramadhan.komikbrowser.util.LatencyFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,7 +24,9 @@ class TranslatorController(
     private val _state = MutableStateFlow(TranslatorUiState(ai = settingsStore.load().ai))
     val state: StateFlow<TranslatorUiState> = _state.asStateFlow()
 
-    private val settingsScope = CoroutineScope(scope.coroutineContext + SupervisorJob())
+    private val settingsScope: CoroutineScope = CoroutineScope(scope.coroutineContext + SupervisorJob()).also { child ->
+        scope.coroutineContext[Job]?.invokeOnCompletion { child.cancel() }
+    }
 
     init {
         settingsScope.launch {
@@ -43,8 +47,15 @@ class TranslatorController(
     }
 
     fun updateAiSettings(next: AiSettings) {
+        val baseChanged = _state.value.ai.baseUrl != next.baseUrl
         settingsStore.update { it.copy(ai = next) }
-        _state.update { it.copy(ai = next) }
+        _state.update { s ->
+            if (baseChanged) {
+                s.copy(ai = next, availableModels = emptyList(), modelsBaseUrl = null)
+            } else {
+                s.copy(ai = next)
+            }
+        }
     }
 
     private var modelLoadGeneration = 0

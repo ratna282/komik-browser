@@ -232,14 +232,6 @@ object PageScripts {
                 window.__kbTrApplying = true;
                 if (!window.__kbTrApplied) window.__kbTrApplied = {};
                 if (!window.__kbTrAutoRetryCount) window.__kbTrAutoRetryCount = {};
-                function norm(t) { return String(t || '').replace(/\s+/g, ' ').trim().toLowerCase(); }
-                function bump(id) {
-                  var orig = window.__kbTrOriginal ? window.__kbTrOriginal[id] : null;
-                  if (typeof orig === 'string') {
-                    var k = norm(orig);
-                    window.__kbTrAutoRetryCount[k] = (window.__kbTrAutoRetryCount[k] || 0) + 1;
-                  }
-                }
                 var els = document.querySelectorAll('[data-kb-tr]');
                 for (var i = 0; i < els.length; i++) {
                   var el = els[i];
@@ -250,7 +242,6 @@ object PageScripts {
                       el.textContent = text;
                       el.setAttribute('data-kb-tr-state', 'done');
                       window.__kbTrApplied[String(id)] = text;
-                      bump(String(id));
                     }
                   }
                 }
@@ -437,8 +428,13 @@ object PageScripts {
                 var stats = {
                   scanned: 0, alreadyDone: 0, hidden: 0, nonText: 0, tooShort: 0,
                   excludedTag: 0, excludedChrome: 0, dirty: 0, replaced: 0,
-                  appliedTotal: Object.keys(window.__kbTrApplied).length, limitReached: 0
+                  appliedTotal: Object.keys(window.__kbTrApplied).length, limitReached: 0,
+                  skipped: {}
                 };
+                function skipStat(k) {
+                  stats[k] = (stats[k] || 0) + 1;
+                  stats.skipped[k] = (stats.skipped[k] || 0) + 1;
+                }
                 var newBlocks = [];
                 var budgets = { count: 0, chars: 0, maxCount: 80, maxChars: 8000 };
                 var more = false;
@@ -446,8 +442,8 @@ object PageScripts {
                 function budgetLeft() {
                   return budgets.count < budgets.maxCount && budgets.chars < budgets.maxChars;
                 }
-                function assign(normalized) {
-                  if (Object.prototype.hasOwnProperty.call(window.__kbTrDedupe, normalized)) {
+                function assign(normalized, forceFresh) {
+                  if (!forceFresh && Object.prototype.hasOwnProperty.call(window.__kbTrDedupe, normalized)) {
                     var existing = window.__kbTrDedupe[normalized];
                     if (Object.prototype.hasOwnProperty.call(window.__kbTrApplied, existing) ||
                         document.querySelector('[data-kb-tr="' + existing + '"]')) {
@@ -467,59 +463,61 @@ object PageScripts {
                   newBlocks.push({ id: parseInt(id, 10), text: normalized });
                   return { id: id, fresh: true };
                 }
-                function wrapNode(node, forceText) {
+                function wrapNode(node, forceText, forceFresh) {
                   var parent = node.parentNode;
-                  if (!parent) return;
+                  if (!parent) return false;
                   var el = node.parentElement || (parent.nodeType === 1 ? parent : null);
-                  if (!el) return;
-                  if (hiddenAncestor(el)) { stats.hidden++; return; }
+                  if (!el) return false;
+                  if (hiddenAncestor(el)) { skipStat('hidden'); return false; }
                   var raw = forceText !== undefined ? forceText : (node.nodeValue || '');
                   var normalized = (raw || '').replace(/\s+/g, ' ').trim();
-                  if (isTickerText(normalized)) { stats.nonText++; return; }
-                  if (!isTranslatable(normalized)) { stats.tooShort++; return; }
+                  if (isTickerText(normalized)) { skipStat('nonText'); return false; }
+                  if (!isTranslatable(normalized)) { skipStat('tooShort'); return false; }
                   if (autoScope) {
                     try {
-                      if (el.closest && el.closest(chromeSelector)) { stats.excludedChrome++; return; }
+                      if (el.closest && el.closest(chromeSelector)) { skipStat('excludedChrome'); return false; }
                     } catch (ce) {}
                   }
                   var key = norm(normalized);
                   if (autoScope && !manual && (window.__kbTrAutoRetryCount[key] || 0) >= retryLimit) {
                     stats.limitReached = 1;
-                    return;
+                    return false;
                   }
                   if (manual) { window.__kbTrAutoRetryCount[key] = 0; }
-                  var assigned = assign(normalized);
-                  if (!assigned) return;
-                  if (!assigned.fresh && forceText === undefined) {
-                    // Duplicate text: still wrap so later apply fills it with the same id.
-                  }
+                  var assigned = assign(normalized, forceFresh === true);
+                  if (!assigned) return false;
+                  var appliedForDup = !assigned.fresh ? window.__kbTrApplied[String(assigned.id)] : undefined;
+                  var dupTranslated = !assigned.fresh && typeof appliedForDup === 'string' && appliedForDup.length > 0;
                   var span = document.createElement('span');
                   span.setAttribute('data-kb-tr', assigned.id);
-                  span.setAttribute('data-kb-tr-state', assigned.fresh ? 'pending' : 'done');
+                  span.setAttribute('data-kb-tr-state', (assigned.fresh || !dupTranslated) ? 'pending' : 'done');
                   span.__kbTrWrapped = true;
                   span.__kbTrOriginalText = raw;
-                  span.textContent = raw;
+                  span.textContent = dupTranslated ? appliedForDup : raw;
                   parent.replaceChild(span, node);
                   if (assigned.fresh) window.__kbTrOriginal[assigned.id] = normalized;
                   stats.scanned = stats.scanned + 1;
+                  return true;
                 }
-                var visited = [];
+                var visited = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
                 function walk(root) {
                   if (!root) return;
-                  for (var v = 0; v < visited.length; v++) { if (visited[v] === root) return; }
-                  visited.push(root);
+                  if (visited) {
+                    if (visited.has(root)) return;
+                    visited.add(root);
+                  }
                   var nodes = root.childNodes || [];
                   for (var i = 0; i < nodes.length; i++) {
                     var node = nodes[i];
                     if (node.nodeType === 3) {
                       var pe = node.parentElement;
                       if (!pe || pe.tagName === 'TITLE') continue;
-                      if (skipTags[pe.tagName]) { stats.excludedTag++; continue; }
+                      if (skipTags[pe.tagName]) { skipStat('excludedTag'); continue; }
                       if (pe.id === 'kb-tr-overlay-root' || pe.id === 'kb-reader') continue;
                       wrapNode(node);
                     } else if (node.nodeType === 1) {
                       var tag = node.tagName;
-                      if (skipTags[tag]) { stats.excludedTag++; continue; }
+                      if (skipTags[tag]) { skipStat('excludedTag'); continue; }
                       if (node.id === 'kb-tr-overlay-root' || node.id === 'kb-reader') continue;
                       if (node.hasAttribute && node.hasAttribute('data-kb-tr')) {
                         var dId = node.getAttribute('data-kb-tr');
@@ -527,19 +525,27 @@ object PageScripts {
                         if (state === 'done') {
                           var appliedText = window.__kbTrApplied[dId];
                           if (appliedText !== undefined && node.textContent !== appliedText) {
+                            // Node ditimpa teks baru (mis. SPA mengganti isi di tempat):
+                            // lepaskan pembungkus lama dan bungkus ulang teks BARU.
                             stats.dirty++;
-                            var orig = window.__kbTrOriginal[dId] || node.__kbTrOriginalText || node.textContent;
-                            var key = norm(orig);
+                            var newText = node.textContent || '';
+                            var key = norm(newText);
                             if (autoScope && !manual && (window.__kbTrAutoRetryCount[key] || 0) >= retryLimit) {
                               seenApplied[dId] = true;
                               stats.limitReached = 1;
                               continue;
                             }
-                            if (manual) window.__kbTrAutoRetryCount[key] = 0;
                             if (node.__kbTrWrapped && node.parentNode) {
-                              var tn = document.createTextNode(orig);
+                              if (manual) window.__kbTrAutoRetryCount[key] = 0;
+                              var tn = document.createTextNode(newText);
                               node.parentNode.replaceChild(tn, node);
-                              wrapNode(tn, orig);
+                              var wrapped = wrapNode(tn, newText, true);
+                              if (wrapped) {
+                                seenApplied[dId] = true;
+                                if (!manual) {
+                                  window.__kbTrAutoRetryCount[key] = (window.__kbTrAutoRetryCount[key] || 0) + 1;
+                                }
+                              }
                             } else {
                               seenApplied[dId] = true;
                               stats.alreadyDone++;
@@ -571,9 +577,10 @@ object PageScripts {
                     var e = els[ei];
                     if (e.id === 'kb-tr-overlay-root' || e.id === 'kb-reader') continue;
                     if (e.getAttribute && e.getAttribute('data-kb-tr')) continue;
-                    if (hiddenAncestor(e)) { stats.hidden++; continue; }
+                    var mappedAttrs = e.__kbTrAttrMap || {};
+                    if (hiddenAncestor(e)) { skipStat('hidden'); continue; }
                     if (autoScope) {
-                      try { if (e.closest && e.closest(chromeSelector)) { stats.excludedChrome++; continue; } } catch (ce2) {}
+                      try { if (e.closest && e.closest(chromeSelector)) { skipStat('excludedChrome'); continue; } } catch (ce2) {}
                     }
                     var names = attrNames.slice();
                     if (e.tagName === 'INPUT' && (e.type === 'button' || e.type === 'submit' || e.type === 'reset' || e.type === 'text' || e.type === 'search')) {
@@ -582,6 +589,12 @@ object PageScripts {
                     for (var ni = 0; ni < names.length; ni++) {
                       var attr = names[ni];
                       if (!e.hasAttribute(attr)) continue;
+                      if (Object.prototype.hasOwnProperty.call(mappedAttrs, attr)) {
+                        if (mappedAttrs[attr] && mappedAttrs[attr].id !== undefined) {
+                          seenApplied[String(mappedAttrs[attr].id)] = true;
+                        }
+                        continue;
+                      }
                       var value = e.getAttribute(attr) || '';
                       var anorm = value.replace(/\s+/g, ' ').trim();
                       if (isTickerText(anorm) || !isTranslatable(anorm)) continue;
@@ -618,6 +631,14 @@ object PageScripts {
                       }
                     }
                   }
+                }
+                if (window.__kbTrTitleId !== undefined) seenApplied[String(window.__kbTrTitleId)] = true;
+                var mappedEls = document.querySelectorAll('[data-kb-tr-attr]');
+                for (var mi = 0; mi < mappedEls.length; mi++) {
+                  var mm = mappedEls[mi].__kbTrAttrMap || {};
+                  Object.keys(mm).forEach(function(n) {
+                    if (mm[n] && mm[n].id !== undefined) seenApplied[String(mm[n].id)] = true;
+                  });
                 }
                 var replaced = 0;
                 Object.keys(window.__kbTrApplied).forEach(function(k) {

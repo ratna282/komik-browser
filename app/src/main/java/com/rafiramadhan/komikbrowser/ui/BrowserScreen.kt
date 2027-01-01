@@ -266,7 +266,9 @@ fun BrowserScreen(
     }
 
     fun trackFollowUpJob(tabId: String, job: Job) {
-        followUpJobsByTab.getOrPut(tabId) { mutableListOf() } += job
+        val list = followUpJobsByTab.getOrPut(tabId) { mutableListOf() }
+        list += job
+        job.invokeOnCompletion { list.remove(job) }
     }
 
     var lastNavTabId by remember { mutableStateOf<String?>(null) }
@@ -1030,6 +1032,7 @@ fun BrowserScreen(
         pageState.mode,
         pageState.restoredForCurrentLoad,
         pageState.isPlainText,
+        pageState.tabPaused,
     ) {
         val tabId = activeTab?.id ?: return@LaunchedEffect
         val session = translationSessions?.sessionFor(tabId) ?: return@LaunchedEffect
@@ -1124,8 +1127,9 @@ fun BrowserScreen(
             }
         } finally {
             observerAttached -= tabId
-            val v = pool.get(tabId)
-            v?.evaluateJavascript(PageScripts.removeTextRescanObserverScript()) { }
+            runCatching {
+                pool.get(tabId)?.evaluateJavascript(PageScripts.removeTextRescanObserverScript()) { }
+            }
         }
     }
 
@@ -1746,6 +1750,11 @@ fun BrowserScreen(
                         kotlinx.coroutines.delay(AutoTranslateTriggers.SPA_DEBOUNCE_MS)
                         if (!tabStillValid(tabId, null)) return@launch
                         if (requestedUrls[tabId] == url) return@launch
+                        val normUrl = TextRescanPolicy.normalizeRouteUrl(url)
+                        val handledUrl = TextRescanPolicy.normalizeRouteUrl(
+                            translationSessions?.sessionFor(tabId)?.lastUrl.orEmpty(),
+                        )
+                        if (handledUrl.isNotEmpty() && handledUrl == normUrl) return@launch
                         if (isScanBusy(tabId)) return@launch
                         requestedUrls[tabId] = url
                         autoCollectForTab(tabId, url, v, PageLoadKind.SPA)
@@ -2297,7 +2306,7 @@ fun BrowserScreen(
                         val t = activeTab
                         val view = activeWebView()
                         val s = translator.state.value
-                        if (t != null && view != null && !s.isPlainText && !isScanBusy(t.id)) {
+                        if (t != null && view != null && !s.isPlainText && !s.tabPaused && !isScanBusy(t.id)) {
                             if (s.restoredForCurrentLoad) {
                                 cancelScanJobs(t.id)
                                 observerAttached -= t.id
@@ -2361,7 +2370,7 @@ fun BrowserScreen(
                         val cookie = runCatching {
                             CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
                         }.getOrNull()
-                        if (s.mode != PageTranslationMode.IMAGE) {
+                        if (s.mode != PageTranslationMode.IMAGE && !s.tabPaused) {
                             val t = activeTab
                             if (s.isPlainText || s.textBlocks.isEmpty() || view == null || t == null) {
                                 translator.translateText(bypassCache = true)
@@ -2384,6 +2393,32 @@ fun BrowserScreen(
                                         trigger = ScanTrigger.MANUAL,
                                         translateAgain = true,
                                     )
+                                    val after = translator.state.value
+                                    if (after.mode == PageTranslationMode.ALL && !after.tabPaused &&
+                                        after.loadGeneration == gen
+                                    ) {
+                                        collectImagesInto(translator, view, t.id, t.url.orEmpty()) {
+                                            val cur = translator.state.value
+                                            if (cur.mode != PageTranslationMode.ALL || cur.tabPaused ||
+                                                cur.imageBatchRunning || cur.images.isEmpty()
+                                            ) return@collectImagesInto
+                                            if (cur.visibleOnly) {
+                                                translator.translateVisibleImages(
+                                                    referer = t.url,
+                                                    userAgent = view.settings.userAgentString,
+                                                    cookie = cookie,
+                                                    bypassCache = true,
+                                                )
+                                            } else {
+                                                translator.translateAllImages(
+                                                    referer = t.url,
+                                                    userAgent = view.settings.userAgentString,
+                                                    cookie = cookie,
+                                                    bypassCache = true,
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

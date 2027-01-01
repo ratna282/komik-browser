@@ -335,6 +335,23 @@ class TranslatorControllerTest {
         assertEquals("bing", settingsStore.load().searchEngineId)
     }
 
+    @Test fun changingBaseUrlOnSaveClearsLoadedModels() = runTest {
+        val controller = newController()
+        controller.updateAiSettings(copyControllerMockSettings(controller, baseUrl = "https://a.test/v1"))
+        controller.loadModels()
+        advanceUntilIdle()
+        assertEquals("https://a.test/v1", controller.state.value.modelsBaseUrl)
+        assertEquals(listOf("plan"), controller.state.value.availableModels)
+
+        controller.updateAiSettings(copyControllerMockSettings(controller, baseUrl = "https://b.test/v1"))
+
+        assertNull(controller.state.value.modelsBaseUrl)
+        assertTrue(controller.state.value.availableModels.isEmpty())
+    }
+
+    private fun copyControllerMockSettings(controller: TranslatorController, baseUrl: String): AiSettings =
+        controller.state.value.ai.copy(baseUrl = baseUrl)
+
     @Test fun clearErrorRemovesError() = runTest {
         gateway.textError = AiException("boom")
         val controller = newController()

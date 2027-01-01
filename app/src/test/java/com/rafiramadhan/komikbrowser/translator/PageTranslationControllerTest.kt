@@ -734,6 +734,7 @@ class PageTranslationControllerTest {
 
     @Test fun pausingTabCancelsRunningWorkAndStoresFlag() = runTest {
         gateway.pageGate = CompletableDeferred()
+        gateway.pageResult = listOf("Halo!")
         val controller = newController()
         controller.onTextBlocks(listOf("Halo"))
         controller.translateText()
@@ -747,6 +748,9 @@ class PageTranslationControllerTest {
         assertFalse(state.isLoading)
         controller.setTabPaused(false)
         assertFalse(controller.state.value.tabPaused)
+        gateway.pageGate?.complete(Unit)
+        advanceUntilIdle()
+        assertEquals("Halo!", controller.state.value.translations!!.single().translated)
     }
 
     @Test fun appendPassGrowsTotalChunksWithoutRetranslatingEarlierBatches() = runTest {
@@ -1002,5 +1006,50 @@ class PageTranslationControllerTest {
         assertEquals(gen2, controller.state.value.loadGeneration)
         assertEquals(ScanTrigger.NEXT_CHAPTER, controller.state.value.scanDiagnostics!!.lastTrigger)
         assertEquals(0, controller.appendScannedBlocks(gen, listOf(ScannedTextBlock(0, "Basi"))))
+    }
+
+    @Test fun unpausingResumesInFlightChunkInsteadOfLosingIt() = runTest {
+        gateway.pageGate = CompletableDeferred()
+        gateway.pageResult = listOf("Halo!")
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        controller.translateText()
+        runCurrent()
+        assertTrue(controller.state.value.isLoading)
+
+        controller.setTabPaused(true)
+        advanceUntilIdle()
+        assertFalse(controller.state.value.isLoading)
+        controller.setTabPaused(false)
+        runCurrent()
+        assertTrue(controller.state.value.isLoading)
+        gateway.pageGate?.complete(Unit)
+        advanceUntilIdle()
+
+        assertEquals("Halo!", controller.state.value.translations!!.single().translated)
+        assertEquals(1, controller.state.value.progressChunk)
+        assertEquals(0, controller.state.value.failedChunks)
+    }
+
+    @Test fun restoreClearsFailedQueueAndWarnings() = runTest {
+        gateway.pageError = AiException("HTTP 500")
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        controller.translateText()
+        advanceUntilIdle()
+        assertTrue(controller.state.value.failedChunks > 0)
+        assertTrue(controller.state.value.textWarnings > 0)
+
+        controller.restore()
+        val state = controller.state.value
+        assertEquals(0, state.failedChunks)
+        assertEquals(0, state.textWarnings)
+        assertFalse(state.isScanningText)
+        assertNull(state.scanDiagnostics)
+        val callsBefore = gateway.pageCalls.size
+        gateway.pageError = null
+        controller.retryFailedTextChunks()
+        advanceUntilIdle()
+        assertEquals(callsBefore, gateway.pageCalls.size)
     }
 }

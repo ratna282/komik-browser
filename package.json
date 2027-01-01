@@ -1,0 +1,11 @@
+{
+  "name": "komik-browser-js-tests",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:js": "node app/src/test/js/page-scripts-behavior.mjs"
+  },
+  "devDependencies": {
+    "jsdom": "^26.1.0"
+  }
+}
