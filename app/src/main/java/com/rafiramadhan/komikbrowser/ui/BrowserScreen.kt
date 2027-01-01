@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
 import android.os.Message
+import android.os.SystemClock
 import android.view.MotionEvent
 import android.webkit.RenderProcessGoneDetail
 import android.view.View
@@ -147,12 +148,20 @@ import com.rafiramadhan.komikbrowser.search.SearchEngines
 import com.rafiramadhan.komikbrowser.settings.BrowserSettings
 import com.rafiramadhan.komikbrowser.translator.AutoTranslateAction
 import com.rafiramadhan.komikbrowser.translator.AutoTranslateTriggers
+import com.rafiramadhan.komikbrowser.translator.DomSignature
+import com.rafiramadhan.komikbrowser.translator.DomSettleTracker
 import com.rafiramadhan.komikbrowser.translator.ImageItemStatus
 import com.rafiramadhan.komikbrowser.translator.PageLoadKind
 import com.rafiramadhan.komikbrowser.translator.PageImageOverlay
 import com.rafiramadhan.komikbrowser.translator.PageScripts
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
+import com.rafiramadhan.komikbrowser.translator.ScanStats
+import com.rafiramadhan.komikbrowser.translator.ScanStopReason
+import com.rafiramadhan.komikbrowser.translator.ScanTrigger
+import com.rafiramadhan.komikbrowser.translator.ScannedTextBlock
+import com.rafiramadhan.komikbrowser.translator.SettleDecision
+import com.rafiramadhan.komikbrowser.translator.TextRescanPolicy
 import com.rafiramadhan.komikbrowser.translator.TranslationSessionManager
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserChromePolicy
 import com.rafiramadhan.komikbrowser.ui.browser.BrowserToolbar
@@ -161,9 +170,13 @@ import com.rafiramadhan.komikbrowser.ui.browser.NewTabContent
 import com.rafiramadhan.komikbrowser.ui.browser.TabSwitcherSheet
 import com.rafiramadhan.komikbrowser.ui.components.DomainMonogram
 import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
 import java.io.ByteArrayInputStream
 
 internal const val CONTENT_MARKER_PREFIX = "content:"
@@ -226,6 +239,36 @@ fun BrowserScreen(
     val forcedReloadTabs = remember { mutableSetOf<String>() }
     val redirectAllowedOnce = remember { mutableSetOf<String>() }
     val spaJobs = remember { mutableMapOf<String, kotlinx.coroutines.Job>() }
+    val scanPassByTab = remember { mutableMapOf<String, Int>() }
+    val scanInFlight = remember { mutableSetOf<String>() }
+    val settleInFlight = remember { mutableSetOf<String>() }
+    val observerAttached = remember { mutableSetOf<String>() }
+    val scanJobsByTab = remember { mutableMapOf<String, MutableList<Job>>() }
+    val followUpJobsByTab = remember { mutableMapOf<String, MutableList<Job>>() }
+    val sessionDocToken = remember { mutableMapOf<String, String?>() }
+
+    fun cancelFollowUps(tabId: String) {
+        followUpJobsByTab.remove(tabId)?.forEach { it.cancel() }
+    }
+
+    fun isScanBusy(tabId: String): Boolean = tabId in scanInFlight || tabId in settleInFlight
+
+    fun cancelScanJobs(tabId: String) {
+        scanJobsByTab.remove(tabId)?.forEach { it.cancel() }
+        cancelFollowUps(tabId)
+        scanInFlight -= tabId
+        settleInFlight -= tabId
+        scanPassByTab[tabId] = (scanPassByTab[tabId] ?: 0) + 1
+    }
+
+    fun trackScanJob(tabId: String, job: Job) {
+        scanJobsByTab.getOrPut(tabId) { mutableListOf() } += job
+    }
+
+    fun trackFollowUpJob(tabId: String, job: Job) {
+        followUpJobsByTab.getOrPut(tabId) { mutableListOf() } += job
+    }
+
     var lastNavTabId by remember { mutableStateOf<String?>(null) }
     var lastNavUrl by remember { mutableStateOf<String?>(null) }
     var omniboxFocused by remember { mutableStateOf(false) }
@@ -382,6 +425,9 @@ fun BrowserScreen(
             scrollApplied.remove(id)
             recentOrder.remove(id)
             progressMap.remove(id)
+            cancelScanJobs(id)
+            observerAttached -= id
+            sessionDocToken.remove(id)
             translationSessions?.onTabClosed(id)
         }
     }
@@ -403,6 +449,9 @@ fun BrowserScreen(
         scrollApplied.remove(id)
         recentOrder.remove(id)
         progressMap.remove(id)
+        cancelScanJobs(id)
+        observerAttached -= id
+        sessionDocToken.remove(id)
     }
 
     fun evictWebViews(activeId: String?, maxAllowed: Int = MAX_LIVE_WEBVIEWS) {
@@ -420,6 +469,9 @@ fun BrowserScreen(
             }
             requestedUrls.remove(victim)
             recentOrder.remove(victim)
+            cancelScanJobs(victim)
+            observerAttached -= victim
+            sessionDocToken.remove(victim)
             pool.remove(victim)
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
@@ -514,6 +566,247 @@ fun BrowserScreen(
         return true
     }
 
+    suspend fun evalJavascript(view: WebView, script: String): String? = suspendCancellableCoroutine { cont ->
+        view.evaluateJavascript(script) { raw -> if (cont.isActive) cont.resume(raw) }
+    }
+
+    suspend fun waitForDomSettle(view: WebView, tabId: String) {
+        val tracker = DomSettleTracker()
+        val startedAt = SystemClock.elapsedRealtime()
+        while (true) {
+            if (!tabStillValid(tabId, null)) return
+            val raw = evalJavascript(view, PageScripts.domSignatureScript())
+            val signature = PageScripts.parseDomSignature(raw) ?: DomSignature(0, 0, false)
+            val now = SystemClock.elapsedRealtime() - startedAt
+            if (tracker.offer(signature, now) == SettleDecision.SCAN) return
+            delay(TextRescanPolicy.SETTLE_POLL_MS)
+        }
+    }
+
+    fun mergeScanStats(a: ScanStats, b: ScanStats): ScanStats {
+        val skipped = LinkedHashMap(a.skipped)
+        b.skipped.forEach { (key, value) -> skipped[key] = (skipped[key] ?: 0) + value }
+        return ScanStats(
+            scanned = a.scanned + b.scanned,
+            alreadyDone = a.alreadyDone + b.alreadyDone,
+            hidden = a.hidden + b.hidden,
+            nonText = a.nonText + b.nonText,
+            tooShort = a.tooShort + b.tooShort,
+            excludedTag = a.excludedTag + b.excludedTag,
+            excludedChrome = a.excludedChrome + b.excludedChrome,
+            dirty = a.dirty + b.dirty,
+            replaced = a.replaced + b.replaced,
+            appliedTotal = maxOf(a.appliedTotal, b.appliedTotal),
+            limitReached = a.limitReached + b.limitReached,
+            skipped = skipped,
+        )
+    }
+
+    fun translateImagesIfAuto(target: PageTranslationController, tabId: String, url: String, bypassCache: Boolean = false) {
+        val s = target.state.value
+        if (s.tabPaused || s.imageBatchRunning || s.images.isEmpty()) return
+        if (!s.autoTranslate) return
+        val view = pool.get(tabId)
+        val cookie = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()
+        if (s.visibleOnly) {
+            target.translateVisibleImages(
+                referer = url,
+                userAgent = view?.settings?.userAgentString,
+                cookie = cookie,
+                bypassCache = bypassCache,
+            )
+        } else {
+            target.translateAllImages(
+                referer = url,
+                userAgent = view?.settings?.userAgentString,
+                cookie = cookie,
+                bypassCache = bypassCache,
+            )
+        }
+    }
+
+    /**
+     * Satu-satunya inti pass scan teks. Loop `scanTextScript` sampai `more=false`
+     * (maks 200 panggilan), akumulasi blok lalu append sekali per pass.
+     */
+    fun runTextScan(
+        tabId: String,
+        view: WebView,
+        target: PageTranslationController,
+        generation: Int,
+        reset: Boolean,
+        autoScope: Boolean,
+        manual: Boolean,
+        trigger: ScanTrigger,
+        translateAgain: Boolean = false,
+        resyncGuard: Boolean = false,
+        onDone: (Int) -> Unit = {},
+    ) {
+        val pass = (scanPassByTab[tabId] ?: 0) + 1
+        scanPassByTab[tabId] = pass
+        scanInFlight += tabId
+        target.setScanningText(generation, true)
+        val collected = mutableListOf<ScannedTextBlock>()
+        var stats = ScanStats()
+        var lastHref: String? = null
+        var lastToken: String? = null
+        var calls = 0
+        var finished = false
+
+        fun isCurrent(): Boolean = scanPassByTab[tabId] == pass && tabStillValid(tabId, null)
+
+        fun finish(reason: ScanStopReason, added: Int = 0) {
+            if (finished) return
+            finished = true
+            if (isCurrent()) {
+                scanInFlight -= tabId
+                target.setScanningText(generation, false)
+                target.markScanStopped(generation, reason)
+            }
+            onDone(added)
+        }
+
+        fun attachObserverAndFollowUps() {
+            val s = target.state.value
+            if (!TextRescanPolicy.shouldRunAutoRescan(
+                    s.autoTranslate, s.mode, s.restoredForCurrentLoad, s.tabPaused, s.isPlainText,
+                )
+            ) return
+            if (reset && !manual) {
+                cancelFollowUps(tabId)
+                TextRescanPolicy.POST_LOAD_DELAYS_MS.forEach { delayMs ->
+                    val job = scope.launch {
+                        delay(delayMs)
+                        if (!tabStillValid(tabId, null)) return@launch
+                        val st = target.state.value
+                        if (!TextRescanPolicy.shouldRunAutoRescan(
+                                st.autoTranslate, st.mode, st.restoredForCurrentLoad, st.tabPaused, st.isPlainText,
+                            )
+                        ) return@launch
+                        if (tabId in scanInFlight) return@launch
+                        runTextScan(
+                            tabId = tabId,
+                            view = view,
+                            target = target,
+                            generation = target.loadGeneration,
+                            reset = false,
+                            autoScope = true,
+                            manual = false,
+                            trigger = ScanTrigger.DOM_SETTLE,
+                        )
+                    }
+                    trackFollowUpJob(tabId, job)
+                }
+            }
+            view.evaluateJavascript(
+                PageScripts.textRescanObserverScript(
+                    TextRescanPolicy.OBSERVER_THROTTLE_MS.toInt(),
+                    TextRescanPolicy.SCROLL_THROTTLE_MS.toInt(),
+                ),
+            ) { }
+        }
+
+        fun completeScan(moreExhausted: Boolean) {
+            if (!isCurrent()) {
+                finish(ScanStopReason.CANCELLED)
+                return
+            }
+            val url = controller.tabs.value.tabs.firstOrNull { it.id == tabId }?.url ?: lastHref.orEmpty()
+            if (lastToken != null) sessionDocToken[tabId] = lastToken
+            translationSessions?.sessionFor(tabId)?.lastUrl =
+                TextRescanPolicy.normalizeRouteUrl(lastHref?.takeIf { it.isNotBlank() } ?: url)
+            if (moreExhausted) {
+                finish(ScanStopReason.ERROR)
+                return
+            }
+            if (translateAgain) {
+                if (collected.isNotEmpty()) {
+                    target.onTextBlocks(collected.map { it.text })
+                    target.translateText(bypassCache = true)
+                }
+                attachObserverAndFollowUps()
+                finish(if (collected.isEmpty()) ScanStopReason.EMPTY_PASS else ScanStopReason.DONE, collected.size)
+                return
+            }
+            if (!reset && !manual && !resyncGuard &&
+                TextRescanPolicy.shouldTreatAsContentSwap(stats.replaced, stats.appliedTotal)
+            ) {
+                scanInFlight -= tabId
+                target.setScanningText(generation, false)
+                val s = target.state.value
+                if (TextRescanPolicy.shouldRunAutoRescan(
+                        s.autoTranslate, s.mode, s.restoredForCurrentLoad, s.tabPaused, s.isPlainText,
+                    )
+                ) {
+                    val newGen = target.beginLoad(trigger, url)
+                    runTextScan(
+                        tabId, view, target, newGen,
+                        reset = true, autoScope = false, manual = false, trigger = trigger,
+                        resyncGuard = true, onDone = onDone,
+                    )
+                    return
+                }
+            }
+            val ret = target.appendScannedBlocks(generation, collected.toList(), trigger, url, stats)
+            if (ret == -1 && !resyncGuard) {
+                scanInFlight -= tabId
+                target.setScanningText(generation, false)
+                val newGen = target.beginLoad(trigger, url)
+                runTextScan(
+                    tabId, view, target, newGen,
+                    reset = true, autoScope = false, manual = manual, trigger = trigger,
+                    translateAgain = translateAgain, resyncGuard = true, onDone = onDone,
+                )
+                return
+            }
+            attachObserverAndFollowUps()
+            val reason = when {
+                ret > 0 -> ScanStopReason.DONE
+                collected.isEmpty() -> ScanStopReason.EMPTY_PASS
+                generation != target.state.value.loadGeneration -> ScanStopReason.STALE_GENERATION
+                else -> ScanStopReason.CANCELLED
+            }
+            finish(reason, ret.coerceAtLeast(0))
+        }
+
+        fun fetchNext(first: Boolean) {
+            if (!isCurrent()) {
+                finish(ScanStopReason.CANCELLED)
+                return
+            }
+            if (calls >= MAX_TEXT_SCAN_CALLS) {
+                completeScan(moreExhausted = true)
+                return
+            }
+            val script = PageScripts.scanTextScript(
+                reset = reset && first,
+                includeAttrs = target.state.value.includeUiAttributes,
+                includeTitle = target.state.value.translateTitle,
+                autoScope = autoScope,
+                manual = manual,
+            )
+            calls++
+            view.evaluateJavascript(script) { raw ->
+                if (!isCurrent()) {
+                    finish(ScanStopReason.CANCELLED)
+                    return@evaluateJavascript
+                }
+                val result = PageScripts.parseTextScan(raw)
+                if (result == null) {
+                    finish(ScanStopReason.ERROR)
+                    return@evaluateJavascript
+                }
+                collected += result.newBlocks
+                stats = mergeScanStats(stats, result.stats)
+                lastHref = result.href
+                lastToken = result.token
+                if (result.more) fetchNext(false) else completeScan(moreExhausted = false)
+            }
+        }
+        fetchNext(true)
+    }
+
+    /** Koleksi manual ke daftar blok (panel dibuka / ganti mode) tanpa auto-start worker. */
     fun collectTextInto(
         target: PageTranslationController,
         view: WebView?,
@@ -539,17 +832,26 @@ fun BrowserScreen(
                 onCollected()
             } else {
                 val collected = mutableListOf<String>()
+                var calls = 0
                 fun fetchNext(reset: Boolean) {
-                    val script = PageScripts.collectTextScript(
+                    val script = PageScripts.scanTextScript(
                         reset = reset,
                         includeAttrs = target.state.value.includeUiAttributes,
                         includeTitle = target.state.value.translateTitle,
+                        autoScope = false,
+                        manual = true,
                     )
+                    calls++
                     view.evaluateJavascript(script) { batchRaw ->
                         if (!stillValid()) return@evaluateJavascript
-                        val batch = PageScripts.parseTextBlocks(batchRaw)
-                        collected += batch
-                        if (batch.isNotEmpty() && collected.size < MAX_COLLECTED_TEXT_BLOCKS) {
+                        val result = PageScripts.parseTextScan(batchRaw)
+                        if (result == null) {
+                            target.onTextBlocks(collected.toList())
+                            onCollected()
+                            return@evaluateJavascript
+                        }
+                        collected += result.newBlocks.map { it.text }
+                        if (result.more && calls < MAX_TEXT_SCAN_CALLS) {
                             fetchNext(reset = false)
                         } else {
                             target.onTextBlocks(collected.toList())
@@ -630,23 +932,77 @@ fun BrowserScreen(
                 marker = marker,
             )
             if (action == AutoTranslateAction.NONE) return@evaluateJavascript
-            if (action == AutoTranslateAction.RESET_AND_COLLECT) {
-                target.restartTranslation()
+            val trigger = when (kind) {
+                PageLoadKind.RELOAD -> ScanTrigger.RELOAD
+                PageLoadKind.BACK_FORWARD -> ScanTrigger.BACK_FORWARD
+                PageLoadKind.SPA -> ScanTrigger.SPA_ROUTE
+                PageLoadKind.TOGGLE_ON -> ScanTrigger.TOGGLE_ON
+                PageLoadKind.STARTUP, PageLoadKind.NEW_TAB, PageLoadKind.NAVIGATION -> ScanTrigger.PAGE_FINISHED
             }
             target.clearRestoredForCurrentLoad()
-            val current = target.state.value
-            when (current.mode) {
-                PageTranslationMode.TEXT -> collectTextInto(target, view, tabId, url) {
-                    if (current.autoTranslate) startTranslationOn(target, tabId, url)
+            val mode = target.state.value.mode
+            if (mode == PageTranslationMode.IMAGE) {
+                collectImagesInto(target, view, tabId, url) {
+                    translateImagesIfAuto(target, tabId, url)
                 }
-                PageTranslationMode.IMAGE -> collectImagesInto(target, view, tabId, url) {
-                    if (current.autoTranslate) startTranslationOn(target, tabId, url)
+                return@evaluateJavascript
+            }
+            view.evaluateJavascript(PageScripts.preparePlainTextScript()) { prepRaw ->
+                if (!tabStillValid(tabId, url)) return@evaluateJavascript
+                val plain = PageScripts.parsePlainText(prepRaw)
+                if (plain != null) {
+                    // Jalur .txt / teks polos: tidak ikut observer/rescan.
+                    target.onTextBlocks(plain, plainText = true)
+                    if (tabId == activeTab?.id) {
+                        val current = target.state.value
+                        applyReaderTheme(current.readerTheme, current.readerZoom)
+                    }
+                    when (target.state.value.mode) {
+                        PageTranslationMode.TEXT -> {
+                            if (target.state.value.autoTranslate) startTranslationOn(target, tabId, url)
+                        }
+                        PageTranslationMode.ALL -> {
+                            collectImagesInto(target, view, tabId, url) {
+                                val st = target.state.value
+                                if (st.autoTranslate && !st.tabPaused) {
+                                    if (st.textBlocks.isNotEmpty() && !st.isLoading) target.translateText()
+                                    translateImagesIfAuto(target, tabId, url)
+                                }
+                            }
+                        }
+                        PageTranslationMode.IMAGE -> Unit
+                    }
+                    return@evaluateJavascript
                 }
-                PageTranslationMode.ALL -> collectTextInto(target, view, tabId, url) {
-                    collectImagesInto(target, view, tabId, url) {
-                        if (current.autoTranslate) startTranslationOn(target, tabId, url)
+                cancelFollowUps(tabId)
+                if (isScanBusy(tabId)) return@evaluateJavascript
+                settleInFlight += tabId
+                val settleJob = scope.launch {
+                    try {
+                        waitForDomSettle(view, tabId)
+                        if (!tabStillValid(tabId, url)) return@launch
+                        if (target.state.value.tabPaused) return@launch
+                        val gen = target.beginLoad(trigger, url)
+                        if (target.state.value.mode == PageTranslationMode.ALL) {
+                            collectImagesInto(target, view, tabId, url) {
+                                translateImagesIfAuto(target, tabId, url)
+                            }
+                        }
+                        runTextScan(
+                            tabId = tabId,
+                            view = view,
+                            target = target,
+                            generation = gen,
+                            reset = true,
+                            autoScope = false,
+                            manual = false,
+                            trigger = trigger,
+                        )
+                    } finally {
+                        settleInFlight -= tabId
                     }
                 }
+                trackScanJob(tabId, settleJob)
             }
         }
     }
@@ -664,6 +1020,112 @@ fun BrowserScreen(
             wantText -> collectPageText(onCollected)
             wantImage -> collectPageImages(onCollected)
             else -> onCollected()
+        }
+    }
+
+    // Loop probe + observer MutationObserver untuk rescan inkremental chapter berikutnya.
+    LaunchedEffect(
+        activeTab?.id,
+        pageState.autoTranslate,
+        pageState.mode,
+        pageState.restoredForCurrentLoad,
+        pageState.isPlainText,
+    ) {
+        val tabId = activeTab?.id ?: return@LaunchedEffect
+        val session = translationSessions?.sessionFor(tabId) ?: return@LaunchedEffect
+        val target = session.controller
+        val st = target.state.value
+        if (!TextRescanPolicy.shouldRunAutoRescan(
+                st.autoTranslate, st.mode, st.restoredForCurrentLoad, st.tabPaused, st.isPlainText,
+            )
+        ) return@LaunchedEffect
+        val view = pool.get(tabId) ?: return@LaunchedEffect
+        view.evaluateJavascript(PageScripts.textRescanObserverScript()) { }
+        observerAttached += tabId
+        try {
+            // Tangkap perubahan yang terlewat saat tab berada di latar.
+            if (!isScanBusy(tabId)) {
+                runTextScan(
+                    tabId = tabId,
+                    view = view,
+                    target = target,
+                    generation = target.state.value.loadGeneration,
+                    reset = false,
+                    autoScope = true,
+                    manual = false,
+                    trigger = ScanTrigger.MUTATION,
+                )
+            }
+            while (true) {
+                delay(TextRescanPolicy.PROBE_INTERVAL_MS)
+                if (!tabStillValid(tabId, null)) break
+                val cur = target.state.value
+                if (!TextRescanPolicy.shouldRunAutoRescan(
+                        cur.autoTranslate, cur.mode, cur.restoredForCurrentLoad, cur.tabPaused, cur.isPlainText,
+                    )
+                ) break
+                val raw = evalJavascript(view, PageScripts.textRescanProbeScript(consume = true))
+                val probe = PageScripts.parseTextRescanProbe(raw)
+                if (!probe.valid) continue
+                val normHref = TextRescanPolicy.normalizeRouteUrl(probe.href)
+                val storedHref = TextRescanPolicy.normalizeRouteUrl(session.lastUrl)
+                val storedToken = sessionDocToken[tabId]
+                val tokenChanged = probe.token != null && storedToken != null && probe.token != storedToken
+                val routeChanged = normHref.isNotEmpty() && storedHref.isNotEmpty() && normHref != storedHref
+                if (tokenChanged || routeChanged) {
+                    if (isScanBusy(tabId)) continue
+                    cancelFollowUps(tabId)
+                    observerAttached -= tabId
+                    val trigger = if (tokenChanged && !routeChanged) ScanTrigger.PAGE_FINISHED else ScanTrigger.SPA_ROUTE
+                    val passBefore = scanPassByTab[tabId] ?: 0
+                    settleInFlight += tabId
+                    try {
+                        val gen = target.beginLoad(trigger, normHref)
+                        session.lastUrl = normHref
+                        if (probe.token != null) sessionDocToken[tabId] = probe.token
+                        waitForDomSettle(view, tabId)
+                        val after = target.state.value
+                        if (!tabStillValid(tabId, null) || after.tabPaused) continue
+                        if ((scanPassByTab[tabId] ?: 0) != passBefore) continue
+                        if (!TextRescanPolicy.shouldRunAutoRescan(
+                                after.autoTranslate, after.mode, after.restoredForCurrentLoad, after.tabPaused, after.isPlainText,
+                            )
+                        ) continue
+                        if (after.mode == PageTranslationMode.ALL) {
+                            collectImagesInto(target, view, tabId, normHref) {
+                                translateImagesIfAuto(target, tabId, normHref)
+                            }
+                        }
+                        runTextScan(
+                            tabId = tabId,
+                            view = view,
+                            target = target,
+                            generation = gen,
+                            reset = true,
+                            autoScope = false,
+                            manual = false,
+                            trigger = trigger,
+                        )
+                    } finally {
+                        settleInFlight -= tabId
+                    }
+                } else if (probe.dirty && !isScanBusy(tabId)) {
+                    runTextScan(
+                        tabId = tabId,
+                        view = view,
+                        target = target,
+                        generation = target.state.value.loadGeneration,
+                        reset = false,
+                        autoScope = true,
+                        manual = false,
+                        trigger = ScanTrigger.MUTATION,
+                    )
+                }
+            }
+        } finally {
+            observerAttached -= tabId
+            val v = pool.get(tabId)
+            v?.evaluateJavascript(PageScripts.removeTextRescanObserverScript()) { }
         }
     }
 
@@ -898,6 +1360,14 @@ fun BrowserScreen(
         onDispose {
             spaJobs.values.forEach { it.cancel() }
             spaJobs.clear()
+            scanJobsByTab.values.forEach { jobs -> jobs.forEach { it.cancel() } }
+            scanJobsByTab.clear()
+            followUpJobsByTab.values.forEach { jobs -> jobs.forEach { it.cancel() } }
+            followUpJobsByTab.clear()
+            scanInFlight.clear()
+            settleInFlight.clear()
+            observerAttached.clear()
+            sessionDocToken.clear()
             exitFullscreen()
             if (webViewPool == null) {
                 pool.values().forEach { view ->
@@ -1199,6 +1669,9 @@ fun BrowserScreen(
 
             override fun onPageStarted(v: WebView, url: String, favicon: Bitmap?) {
                 requestedUrls[tabId] = url
+                cancelScanJobs(tabId)
+                observerAttached -= tabId
+                sessionDocToken.remove(tabId)
                 pageProblems[tabId] = false
                 pageScrollable[tabId] = false
                 blankBannerHost = null
@@ -1273,6 +1746,7 @@ fun BrowserScreen(
                         kotlinx.coroutines.delay(AutoTranslateTriggers.SPA_DEBOUNCE_MS)
                         if (!tabStillValid(tabId, null)) return@launch
                         if (requestedUrls[tabId] == url) return@launch
+                        if (isScanBusy(tabId)) return@launch
                         requestedUrls[tabId] = url
                         autoCollectForTab(tabId, url, v, PageLoadKind.SPA)
                     }
@@ -1788,6 +2262,11 @@ fun BrowserScreen(
                         startTranslationForCurrentMode()
                     },
                     onRestore = {
+                        activeTab?.id?.let { id ->
+                            cancelScanJobs(id)
+                            observerAttached -= id
+                            sessionDocToken.remove(id)
+                        }
                         activeWebView()?.evaluateJavascript(PageScripts.restoreTextScript()) { }
                         activeWebView()?.evaluateJavascript(PageScripts.removeImageOverlayScript()) { }
                         translator.restore()
@@ -1837,8 +2316,31 @@ fun BrowserScreen(
                         val cookie = runCatching {
                             CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
                         }.getOrNull()
-                        if (s.mode != PageTranslationMode.IMAGE && s.textBlocks.isNotEmpty()) {
-                            translator.translateText(bypassCache = true)
+                        if (s.mode != PageTranslationMode.IMAGE) {
+                            val t = activeTab
+                            if (s.isPlainText || s.textBlocks.isEmpty() || view == null || t == null) {
+                                translator.translateText(bypassCache = true)
+                            } else {
+                                cancelScanJobs(t.id)
+                                observerAttached -= t.id
+                                view.evaluateJavascript(PageScripts.restoreTextScript()) {
+                                    if (!tabStillValid(t.id, null)) return@evaluateJavascript
+                                    if (translator.state.value.tabPaused) return@evaluateJavascript
+                                    translator.clearRestoredForCurrentLoad()
+                                    val gen = translator.beginLoad(ScanTrigger.MANUAL, t.url)
+                                    runTextScan(
+                                        tabId = t.id,
+                                        view = view,
+                                        target = translator,
+                                        generation = gen,
+                                        reset = true,
+                                        autoScope = false,
+                                        manual = true,
+                                        trigger = ScanTrigger.MANUAL,
+                                        translateAgain = true,
+                                    )
+                                }
+                            }
                         }
                         if (s.mode != PageTranslationMode.TEXT && s.images.isNotEmpty()) {
                             if (s.visibleOnly) {
@@ -2139,6 +2641,7 @@ internal fun canStartAutoTranslation(
 
 /** Paging aman per batch (80 blok) tanpa batas keras lama 2.000 blok. */
 private const val MAX_COLLECTED_TEXT_BLOCKS = 50_000
+private const val MAX_TEXT_SCAN_CALLS = 200
 private const val INTERNAL_DNS_TIMEOUT_MS = 15_000L
 
 private const val DESKTOP_USER_AGENT =
