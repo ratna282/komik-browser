@@ -133,12 +133,14 @@ class AppViewModel(
         urlBlocker = { url -> dnsAdblockController.isRequestBlocked(url) },
         hostBlocker = { host -> dnsAdblockController.isHostBlocked(host) },
     )
+    val translationCache = TranslationCache(store)
     val translationSessions = TranslationSessionManager(viewModelScope) { tabId ->
         PageTranslationController(
             scope = viewModelScope,
             settingsStore = settingsStore,
             gateway = aiClient,
             imageLoader = pageImageLoader,
+            cache = translationCache,
         )
     }
     val pageTranslatorController: PageTranslationController
@@ -227,6 +229,7 @@ class AppViewModel(
         }
         webViewPool.clear()
         translationSessions.closeAll()
+        translationCache.flush()
         dnsAdblockController.close()
         proxyController.close()
         super.onCleared()
@@ -290,6 +293,7 @@ class AppViewModel(
         val restorable = tabManager.restorableNormalTabs()
         store.putString(TABS_KEY, TabStateCodec.encodeUrls(restorable))
         store.putString(TABS_V2_KEY, TabStateCodec.encode(restorable))
+        translationCache.flush()
     }
 
     fun restoredTabs(): List<String> = TabStateCodec.decodeUrls(store.getString(TABS_KEY))
