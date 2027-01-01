@@ -6,6 +6,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
+import com.rafiramadhan.komikbrowser.BuildConfig
 import com.rafiramadhan.komikbrowser.settings.InMemoryKeyValueStore
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 import com.rafiramadhan.komikbrowser.update.UpdateInstaller
@@ -110,7 +111,7 @@ class UpdateFlowIntegrationTest {
         compose.waitForIdle()
         compose.onNodeWithTag("update-dialog").assertExists()
         compose.onNodeWithText("Pembaruan tersedia").assertExists()
-        compose.onNodeWithText("Versi 0.2.0 → 0.3.0").assertExists()
+        compose.onNodeWithText("Versi ${BuildConfig.VERSION_NAME} → 0.3.0").assertExists()
         compose.onNodeWithText("Catatan rilis 0.3.0").assertExists()
 
         compose.onNodeWithTag("update-confirm").performClick()
