@@ -401,3 +401,87 @@ cache-hit; chunk yang seluruhnya cache-hit langsung `DONE` tanpa panggilan AI.
   debounce SPA, guard tab/restore/auto-off.
 - `PageTranslatorPanelTest`: tombol/tag baru, baris diagnostik, batch count naik.
 - `assembleDebug` hijau; push → CI; checklist perangkat dicatat terpisah.
+
+## 8. Perubahan Setting Langsung Berlaku Tanpa Restart
+
+### 8.1 Masalah yang dilaporkan
+
+Mengganti model AI (mis. `plan` → `glm-5.3`) lalu menyimpan: menu Pengaturan dan
+terjemahan masih memakai `plan`; model baru baru terlihat setelah aplikasi ditutup
+paksa dan dibuka lagi.
+
+### 8.2 Penyebab (hasil audit kode)
+
+- Ada **dua sumber kebenaran**: `AppViewModel.settings` (snapshot saat ViewModel dibuat,
+  hanya diperbarui lewat `AppViewModel.updateSettings`) dan `AppSettingsStore` di
+  SharedPreferences.
+- `TranslatorController.updateAiSettings` (dipanggil layar AI Settings) menulis `ai`
+  langsung ke `settingsStore` tanpa memperbarui `AppViewModel.settings`. Akibatnya:
+  - Subtitle di `SettingsScreen` (`settings.ai.model`, "Aktif • plan") dan semua
+    turunan `viewModel.settings` tetap menampilkan model lama sampai app dibuka ulang.
+  - Perubahan setting berikutnya dari menu Pengaturan memakai
+    `viewModel.settings.copy(...)` (salinan dengan model lama) lalu menimpa balik model
+    baru di store — *lost update*.
+- Sebaliknya `PageTranslationController.updateSettings` (Otomatis, mode, tema reader,
+  zoom, visibleOnly, includeUiAttributes, translateTitle, skipLikelyNonComic) menulis
+  langsung ke store sehingga `viewModel.settings` basi untuk field-field itu.
+- `PageTranslationController` menghitung `aiConfigured`/`nonVisionModel` sekali di
+  `initialState()` dan worker menangkap `ai` sekali di awal `translateText`, jadi model
+  baru tidak tercermin di banner panel maupun chunk yang sedang berjalan.
+
+### 8.3 Desain perbaikan
+
+1. **`AppSettingsStore` menjadi satu-satunya sumber kebenaran reaktif.**
+   - Tambah `private val _state = MutableStateFlow(loadFromStore())`,
+     `val state: StateFlow<BrowserSettings> = _state.asStateFlow()`.
+   - `load()` mengembalikan `_state.value` (tetap sinkron dengan store karena semua
+     penulisan lewat `save`).
+   - `save(settings)` menulis ke `KeyValueStore` lalu memperbarui `_state`.
+   - Tambah `update(transform: (BrowserSettings) -> BrowserSettings)` yang menerapkan
+     transform ke `_state.value` terbaru lalu `save` — tidak pernah ada penulisan
+     berbasis salinan basi.
+2. **`AppViewModel`**
+   - `settings` tetap `mutableStateOf` untuk Compose, tetapi disinkronkan dengan
+     `settingsStore.state` (collect di `viewModelScope`), bukan hanya diisi saat init.
+   - `updateSettings(transform: (BrowserSettings) -> BrowserSettings)` mendelegasikan ke
+     `settingsStore.update(transform)`. Semua pemanggil di `KomikBrowserApp.kt`
+     (`viewModel.settings.copy(...)` → `viewModel.updateSettings { it.copy(...) }`)
+     diubah; `onSettingsChange` dari BrowserScreen memakai transform.
+3. **`TranslatorController`**
+   - `updateAiSettings(next)` memakai `settingsStore.update { it.copy(ai = next) }`; tidak
+     menulis store sendiri.
+   - `state.ai` disinkronkan dari `settingsStore.state` (collect di scope) sehingga layar
+     AI Settings selalu dibuka dengan nilai tersimpan terbaru; input yang sedang diedit
+     tetap memakai `rememberSaveable`.
+4. **`PageTranslationController` (semua sesi tab berbagi `settingsStore`)**
+   - Saat init, collect `settingsStore.state` dan perbarui field turunan di state tanpa
+     menyentuh hasil/progress: `aiConfigured`, `nonVisionModel`, `autoTranslate`,
+     `includeUiAttributes`, `translateTitle`, `skipLikelyNonComic`, `visibleOnly`,
+     `readerTheme`, `readerZoom`, `imageConcurrency`; `mode` ikut nilai tersimpan.
+   - Fungsi `set*` yang sekarang menulis store tetap ada tetapi memakai
+     `settingsStore.update` (sehingga menu utama ikut berubah langsung).
+   - Worker teks membaca `settingsStore.state.value.ai` **per chunk**; worker gambar /
+     deteksi membaca per slice/gambar. Chunk yang sudah selesai tetap memakai kunci
+     cache model lamanya; chunk berikutnya memakai model/bahasa/gaya baru.
+   - `restartTranslation`/`beginLoad` tidak membuat ulang controller, jadi perubahan
+     setting berlaku di sesi yang sudah ada.
+5. **Komponen lain** yang sudah memakai provider `settingsStore.load().ai` (proxy, DNS
+   adblock) otomatis mengikuti karena `load()` kini membaca state reaktif.
+
+### 8.4 Test wajib
+
+- `SettingsLiveUpdateTest` (baru) / test yang sesuai:
+  1. `translatorController.updateAiSettings(model = "glm-5.3")` →
+     `viewModel.settings.ai.model`, `settingsStore.state.value.ai.model`, dan
+     `SettingsScreen` subtitle langsung "Aktif • glm-5.3" tanpa membuat ulang ViewModel.
+  2. Setelah ganti model, ubah setting lain (mis. tema) → model tetap `glm-5.3`
+     (regresi lost-update).
+  3. `PageTranslationController` dengan fake gateway: antrean 2 chunk berjalan, model
+     diubah setelah chunk 1 → chunk 2 dikirim dengan model baru; `aiConfigured` berubah
+     `false → true` setelah API key diisi tanpa membuat controller baru.
+  4. `PageTranslationController.setAutoTranslate(true)` / `setMode(...)` terlihat di
+     `viewModel.settings` / `settingsStore.state` segera.
+  5. Layar AI Settings dibuka ulang setelah simpan menampilkan model baru (UI test).
+- File yang disentuh: `settings/AppSettingsStore.kt`, `translator/TranslatorController.kt`,
+  `translator/PageTranslationController.kt`, `ui/AppViewModel.kt`,
+  `ui/KomikBrowserApp.kt`, `ui/SettingsScreen.kt` (bila perlu), test terkait.
