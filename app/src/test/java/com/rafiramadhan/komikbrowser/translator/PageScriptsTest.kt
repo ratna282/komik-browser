@@ -286,4 +286,111 @@ class PageScriptsTest {
         assertTrue(apply.contains("__kbTrTitleId"))
         assertTrue(apply.contains("data-kb-tr-attr"))
     }
+
+    @Test fun scanTextScriptHasIncrementalMarkerStateAndGuard() {
+        val auto = PageScripts.scanTextScript(
+            reset = false,
+            includeAttrs = true,
+            includeTitle = true,
+            autoScope = true,
+            manual = false,
+        )
+        listOf(
+            "var doReset = false",
+            "var includeAttrs = true",
+            "var includeTitle = true",
+            "var autoScope = true",
+            "var manual = false",
+            "__kbTrApplied",
+            "__kbTrAutoRetryCount",
+            "__kbTrApplying",
+            "__kbTrDocToken",
+            "__kbTrDirty",
+            "data-kb-tr-state",
+            "newBlocks",
+            "appliedTotal",
+            "replaced",
+            "excludedChrome",
+            "excludedTag",
+            "limitReached",
+            "more:",
+            "opacity",
+            "content-visibility",
+            "TEMPLATE",
+            "SVG",
+            "footer",
+            "navigation",
+            "isTickerText",
+            "getAttribute('data-kb-tr')",
+        ).forEach { assertTrue("missing $it", auto.contains(it)) }
+        assertTrue(auto.contains("var autoScope = true"))
+        val normal = PageScripts.scanTextScript(reset = true, includeAttrs = false, includeTitle = false)
+        assertTrue(normal.contains("var doReset = true"))
+        assertTrue(normal.contains("var autoScope = false"))
+    }
+
+    @Test fun applyTranslationsMarksAppliedStateAndGuardsObserver() {
+        val apply = PageScripts.applyTranslationsScript(listOf("Halo", null))
+        listOf("__kbTrApplying", "__kbTrApplied", "__kbTrAutoRetryCount", "data-kb-tr-state").forEach {
+            assertTrue("missing $it", apply.contains(it))
+        }
+        val restore = PageScripts.restoreTextScript()
+        listOf(
+            "__kbTrApplied",
+            "__kbTrAutoRetryCount",
+            "__kbTrApplying",
+            "__kbTrDirty",
+            "__kbTextObserverCleanup",
+        ).forEach { assertTrue("restore missing $it", restore.contains(it)) }
+    }
+
+    @Test fun parseTextScanReadsBlocksStatsAndMore() {
+        val payload = """
+            {"newBlocks":[{"id":12,"text":"Halo dunia"},{"id":13,"text":"Baris dua"}],
+             "stats":{"scanned":20,"skipped":{"hidden":1,"excludedChrome":2},"dirty":1,"replaced":4,"appliedTotal":8,"limitReached":0},
+             "more":true,"href":"https://x/a","token":"tok"}
+        """.trimIndent()
+        val quoted = org.json.JSONObject.quote(payload)
+        val parsed = PageScripts.parseTextScan(quoted)!!
+        assertEquals(listOf(ScannedTextBlock(12, "Halo dunia"), ScannedTextBlock(13, "Baris dua")), parsed.newBlocks)
+        assertEquals(20, parsed.stats.scanned)
+        assertEquals(1, parsed.stats.dirty)
+        assertEquals(4, parsed.stats.replaced)
+        assertEquals(8, parsed.stats.appliedTotal)
+        assertTrue(parsed.more)
+        assertEquals("https://x/a", parsed.href)
+        assertEquals("tok", parsed.token)
+        assertEquals(ScannedTextBlock(1, "X"), PageScripts.parseTextScan("""{"newBlocks":[{"id":1,"text":" X "}],"stats":{},"more":false}""")!!.newBlocks.single())
+        assertEquals(null, PageScripts.parseTextScan(null))
+        assertEquals(null, PageScripts.parseTextScan("garbage"))
+    }
+
+    @Test fun domSignatureObserverAndProbeScriptsParse() {
+        val signature = PageScripts.domSignatureScript()
+        listOf("candidates", "textLen", "token", "__kbTrDocToken", "ready", "href").forEach {
+            assertTrue("signature missing $it", signature.contains(it))
+        }
+        val sig = PageScripts.parseDomSignature(
+            "\"{\\\"candidates\\\":5,\\\"textLen\\\":120,\\\"ready\\\":true,\\\"href\\\":\\\"https://x/a\\\",\\\"token\\\":\\\"t1\\\"}\"",
+        )!!
+        assertEquals(5, sig.candidates)
+        assertEquals(120, sig.textLen)
+        assertTrue(sig.ready)
+        assertEquals("t1", sig.token)
+
+        val observer = PageScripts.textRescanObserverScript()
+        listOf("MutationObserver", "childList", "subtree", "characterData", "scroll", "__kbTextObserverCleanup", "__kbTrApplying", "__kbTrDirty").forEach {
+            assertTrue("observer missing $it", observer.contains(it))
+        }
+        assertTrue(PageScripts.removeTextRescanObserverScript().contains("__kbTextObserverCleanup"))
+
+        val probe = PageScripts.textRescanProbeScript(consume = true)
+        listOf("dirty", "href", "token", "consume").forEach { assertTrue("probe missing $it", probe.contains(it)) }
+        val parsed = PageScripts.parseTextRescanProbe("\"{\\\"dirty\\\":true,\\\"href\\\":\\\"https://x/b\\\",\\\"token\\\":null}\"")
+        assertTrue(parsed.valid)
+        assertTrue(parsed.dirty)
+        assertEquals("https://x/b", parsed.href)
+        assertEquals(null, parsed.token)
+        assertFalse(PageScripts.parseTextRescanProbe("garbage").valid)
+    }
 }
