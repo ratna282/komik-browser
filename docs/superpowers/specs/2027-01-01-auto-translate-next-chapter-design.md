@@ -89,6 +89,15 @@ berada di kontainer tak lazim (scan awal dan scan manual tetap tanpa kecualian).
   manfaat nyata karena reset penuh selalu diikuti scan ulang dari id 0.
 - Aturan keras: `reset=true` hanya untuk dokumen baru / "Terjemahkan Ulang Semua";
   rescan inkremental selalu `reset=false` sehingga id lama tidak bergeser.
+- Atribut UI (`includeAttrs`) dan judul (`includeTitle`) memakai kolam id yang sama,
+  jadi blok atribut/judul **ikut dikembalikan di `newBlocks`** (dengan `id` dan teksnya)
+  dan ikut dihitung dalam budget 80 node / 8.000 karakter per panggilan. Dengan begitu
+  id di `newBlocks` selalu berurutan dan indeks Kotlin tetap sama dengan id JS.
+- Bila Kotlin menolak sebuah pass (id tidak berurutan, generation basi, atau
+  `restoredForCurrentLoad`), pass itu tidak boleh dibiarkan membuat DOM dan controller
+  tidak sinkron: Kotlin menjadwalkan satu `beginLoad` + scan `reset=true` penuh (yang
+  membuka semua pembungkus `data-kb-tr` dari pass ditolak) — kecuali bila penolakan
+  karena `restoredForCurrentLoad`, yang berarti rescan memang harus berhenti.
 
 ## 5. Desain
 
@@ -98,8 +107,15 @@ Setiap text node yang diterjemahkan dibungkus `<span data-kb-tr="id" data-kb-tr-
 dengan properti JS `__kbTrWrapped`, `__kbTrOriginalText`. Tambahan state global:
 
 - `window.__kbTrApplied` — map `id → teks terjemahan yang terakhir ditulis`.
-- `window.__kbTrApplyCount` — map `id → berapa kali ditulis (guard ticker, maks 2 auto per load)`.
+- `window.__kbTrAutoRetryCount` — map **teks asli ternormalisasi → berapa kali node itu
+  diterjemahkan ulang oleh auto-rescan** (guard ticker, maks 2 auto per load). Kunci
+  memakai teks, bukan id, karena node dirty dibungkus ulang dengan id baru; hitungan
+  ikut terbawa melewati rewrap. `applyTranslationsScript` menaikkan hitungan untuk teks
+  asli node (dari `__kbTrOriginalText`), bukan untuk id.
 - `window.__kbTrApplying` — true selama `applyTranslationsScript` menulis DOM.
+- `window.__kbTrDocToken` — token acak per dokumen yang dipasang saat script pertama
+  kali jalan; dipakai probe untuk membedakan dokumen baru (token hilang) dari SPA di
+  dokumen yang sama.
 - `window.__kbTrOriginal`, `__kbTrDedupe`, `__kbTrNextId` — seperti sekarang.
 
 Script yang berubah / baru:
@@ -112,11 +128,16 @@ Script yang berubah / baru:
    - `reset=false` (inkremental): walk DOM; node tanpa pembungkus → bungkus dengan id baru;
      node ber-state `done` yang `textContent`-nya ≠ `__kbTrApplied[id]` → **dirty**:
      lepaskan pembungkus lama, bungkus ulang dengan id baru, masukkan ke `newBlocks`.
-     Node yang sudah `data-kb-tr` dilewati. Dedupe teks (`__kbTrDedupe`) tetap: teks
-     identik dengan id lama tidak dikembalikan lagi; teks terjemahannya otomatis
-     menempel saat `applyTranslationsScript` berikutnya dijalankan.
-   - `autoScope=true`: lewati elemen yang cocok daftar kecualian (lihat 5.4) dan teks
-     pola ticker (5.4). Teks angka/URL/email tetap ditolak `isTranslatable`.
+     Bila teks barunya lolos filter ticker dan `__kbTrAutoRetryCount[teks] >= 2`, node
+     tidak dibungkus ulang (dibiarkan apa adanya) — kecuali pass manual yang mengabaikan
+     batas ini (dan mereset hitungannya). Node yang sudah `data-kb-tr` dilewati. Dedupe
+     teks (`__kbTrDedupe`) tetap: teks identik dengan id lama tidak dikembalikan lagi;
+     teks terjemahannya otomatis menempel saat `applyTranslationsScript` berikutnya
+     dijalankan.
+   - `autoScope=true`: lewati elemen yang cocok daftar kecualian (lihat 5.4). Filter
+     teks ticker (jam, tanggal, waktu relatif, counter) berlaku **di semua mode scan**
+     termasuk manual; `autoScope` hanya mengatur daftar selector chrome. Teks
+     angka/URL/email tetap ditolak `isTranslatable`.
    - Batas per panggilan tetap 80 node / 8.000 karakter (melindungi bridge Android–JS);
      `more=true` bila budget habis dan masih ada kandidat → Kotlin memanggil lagi.
      Tidak ada batas keras lintas panggilan (konstanta `MAX_COLLECTED_TEXT_BLOCKS`
@@ -126,15 +147,16 @@ Script yang berubah / baru:
 2. `applyTranslationsScript(translations: List<String?>) -> Boolean`
    Signature dan arti indeks tidak berubah. Tambahan: set `window.__kbTrApplying=true`
    di awal dan `false` di `finally`; untuk setiap span yang ditulis, isi
-   `__kbTrApplied[id]=teks`, naikkan `__kbTrApplyCount[id]`, set
-   `data-kb-tr-state="done"`. Atribut/title mengikuti `__kbTrAttrMap`/`__kbTrTitleId`
-   seperti sekarang.
+   `__kbTrApplied[id]=teks`, naikkan `__kbTrAutoRetryCount[teks asli ternormalisasi]`,
+   set `data-kb-tr-state="done"` (scan manual mereset hitungan ini sebelum append).
+   Atribut/title mengikuti `__kbTrAttrMap`/`__kbTrTitleId` seperti sekarang.
 3. `restoreTextScript()` — seperti sekarang, ditambah membersihkan `__kbTrApplied`,
-   `__kbTrApplyCount`, `__kbTrApplying`, `__kbTrDirty`, dan memanggil cleanup observer teks.
-4. `domSignatureScript()` — probe DOM-settle: `{href, ready, candidates, textLen}`
+   `__kbTrAutoRetryCount`, `__kbTrApplying`, `__kbTrDirty`, dan memanggil cleanup observer teks.
+4. `domSignatureScript()` — probe DOM-settle: `{href, token, ready, candidates, textLen}`
    dihitung dari elemen kandidat (`h1..h6,p,li,blockquote,figcaption,td,th,dt,dd,a,button,label,summary,legend`)
    yang belum ber-`data-kb-tr`, tidak di overlay/reader. `candidates` = jumlah elemen
-   dengan teks tidak kosong; `textLen` = total panjang teks ternormalisasi.
+   dengan teks tidak kosong; `textLen` = total panjang teks ternormalisasi; `token` =
+   `__kbTrDocToken` atau `null` bila dokumen baru (probe juga memasang token bila belum ada).
 5. `domMarkerScript()` — tetap seperti sekarang (`[data-kb-tr]` → hasText, overlay → hasImage).
 6. `textRescanObserverScript(throttleMs)` / `removeTextRescanObserverScript()`
    `MutationObserver` pada `document.body` (`childList`, `subtree`, `characterData`;
@@ -142,9 +164,9 @@ Script yang berubah / baru:
    `#kb-reader`, atau saat `__kbTrApplying`. Listener `scroll` (passive, capture) dan
    `load`. Semua hanya menyetel `window.__kbTrDirty=true` setelah throttle 800 ms
    (scroll 1000 ms). Cleanup disimpan di `window.__kbTextObserverCleanup`.
-7. `textRescanProbeScript()` — `{dirty: bool, href: string}`; `consume=true` versi
-   mengembalikan sekaligus mereset flag (`consumeTextDirtyScript()` dapat digabung
-   sebagai parameter).
+7. `textRescanProbeScript()` — `{dirty: bool, href: string, token: string|null}`;
+   dengan `consume=true` sekaligus mereset flag dirty. `token` dipakai untuk mendeteksi
+   dokumen baru (token berbeda/hilang) walau URL sama (reload, restore tab).
 
 Visibilitas (`visible(el)` di scan):
 - Mode teks: elemen dianggap layak bila **tidak** ada leluhur (sampai `body`) dengan
@@ -170,11 +192,12 @@ Jenis pemicu dan `beginLoad` (naikkan `loadGeneration` + reset antrean teks):
 | Pemicu | Deteksi | Aksi |
 |---|---|---|
 | Reload penuh / navigasi baru | `onPageFinished` (main frame) | `beginLoad`, tunggu DOM-settle, scan `reset=true` |
-| SPA / PJAX | `doUpdateVisitedHistory` (debounce 800 ms) **atau** `href` dari probe/scan berbeda dari URL sesi | `beginLoad`, tunggu DOM-settle, scan `reset=true` |
-| Back/Forward | `onPageFinished`/marker | marker lengkap → `NONE`; tidak lengkap → scan inkremental `reset=false` (id lama dipulihkan dari cache) |
+| SPA / PJAX | `doUpdateVisitedHistory` (debounce 800 ms) **atau** `href` (tanpa fragmen) dari probe/scan berbeda dari URL sesi, token dokumen sama | `beginLoad`, tunggu DOM-settle, scan `reset=true` |
+| Back/Forward | `onPageFinished`/`doUpdateVisitedHistory` + `domMarkerScript` | **bfcache** (marker `hasText` lengkap di dokumen yang sama) → `NONE`, DOM sudah terterjemah; **dokumen baru** (token hilang/berubah atau marker kosong) → `beginLoad`, tunggu settle, scan `reset=true`, cache yang mengisi ulang |
+| Dokumen baru di URL sama (reload/restore tab) | token dokumen dari probe berubah | `beginLoad`, tunggu settle, scan `reset=true` |
 | Swap konten URL sama | `stats.replaced` (lihat 5.3) | `beginLoad`, reset penanda JS, tunggu settle, scan `reset=true` |
 | Konten bertahap | DOM-settle timeout, pass +1,5 dtk/+3,5 dtk, observer, scroll | scan inkremental `reset=false`, `autoScope=true` |
-| Manual "Pindai Ulang Sisa" | tombol panel | scan inkremental `reset=false`, `autoScope=false`, abaikan batas ticker |
+| Manual "Pindai Ulang Sisa" | tombol panel | scan inkremental `reset=false`, `autoScope=false`, abaikan batas 2x auto (filter ticker tetap aktif) |
 | Manual "Terjemahkan Ulang Semua" | tombol panel | `beginLoad`, reset penanda JS, scan `reset=true`, `autoScope=false`, terjemahkan `bypassCache=true` |
 
 - Pass pasca-load: setelah scan awal selesai dan terjemahan dimulai, dua scan inkremental
@@ -186,6 +209,16 @@ Jenis pemicu dan `beginLoad` (naikkan `loadGeneration` + reset antrean teks):
   mode tanpa Teks, reload, atau composable dispose.
 - Tab kembali aktif: jalankan satu pass inkremental untuk mengejar perubahan yang
   terlewat saat tab di latar.
+- Perbandingan URL untuk deteksi rute memakai URL **tanpa fragmen** (`#...` diabaikan).
+  Klik anchor dalam halaman tidak memicu `beginLoad`; pembaca ber-hash-route
+  (`#/chapter/2`) yang isinya berganti tetap tertangkap lewat swap konten/observer,
+  dan `doUpdateVisitedHistory` tetap menjadi pemicu rute bila WebView melaporkannya.
+- Setelah "Kembalikan Asli" (`restoredForCurrentLoad=true`): observer dan pass otomatis
+  berhenti. Bila pengguna kemudian menekan "Pindai Ulang Sisa" atau menyalakan lagi
+  Otomatis di halaman yang sama, flag dibersihkan dan pipeline menjalankan
+  `beginLoad` + scan `reset=true` (DOM sudah asli, cache yang mengisi ulang); chapter
+  berikutnya selalu memulai load baru. Tanpa aksi pengguna itu, tidak ada rescan sampai
+  navigasi berikutnya.
 - `BrowserScreen` tetap memegang WebView; `AppViewModel`/sesi tidak perlu tahu detail
   scan. Controller hanya menerima blok + generation.
 - `collectTextInto` lama diganti `runTextScan`; jalur `.txt` (`preparePlainTextScript` →
@@ -222,10 +255,12 @@ footer, nav, [role="navigation"], [role="contentinfo"],
 
 - Tidak berlaku untuk scan awal dan "Pindai Ulang Sisa" (`autoScope=false`) supaya
   chapter yang kebetulan berada di kontainer ber-class aneh tetap terbaca.
-- Teks ticker/angka/jam ditolak oleh filter teks di semua mode scan.
+- Teks ticker/angka/jam ditolak oleh filter teks di semua mode scan (termasuk manual).
 - Guard per node: node `done` yang berubah karena auto-rescan hanya diterjemahkan ulang
-  maksimal **2 kali per load** (`__kbTrApplyCount`); setelah itu perubahan diabaikan
-  sampai "Terjemahkan Ulang Semua" / chapter baru.
+  maksimal **2 kali per load**, dihitung per teks asli ternormalisasi
+  (`__kbTrAutoRetryCount`) sehingga tetap berlaku walau node dibungkus ulang dengan id
+  baru; setelah itu perubahan diabaikan sampai "Terjemahkan Ulang Semua" / "Pindai
+  Ulang Sisa" manual (yang mereset hitungan) / chapter baru.
 
 ### 5.5 Antrean append & versi (`PageTranslationController.kt`)
 
