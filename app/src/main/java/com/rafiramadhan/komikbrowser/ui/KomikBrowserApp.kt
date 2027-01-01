@@ -49,6 +49,7 @@ import com.rafiramadhan.komikbrowser.ui.browser.BrowserSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.proxy.ProxySettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.AiSettingsScreen
 import com.rafiramadhan.komikbrowser.ui.translator.TranslatorScreen
+import com.rafiramadhan.komikbrowser.update.updateSettingsSubtitle
 
 private fun normalizeRoute(route: String?): String? = when (route) {
     null, "" -> null
@@ -64,11 +65,22 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
     val routes = routePath.split("|").filter { it.isNotEmpty() }
     val activeRoute = normalizeRoute(routes.lastOrNull())
     val snackbarHostState = remember { SnackbarHostState() }
+    val updateState by viewModel.updateController.state.collectAsState()
 
     LaunchedEffect(Unit) {
         if (viewModel.browserController.tabs.value.tabs.isEmpty()) {
             viewModel.start()
         }
+    }
+
+    LaunchedEffect(Unit) {
+        viewModel.updateController.checkAutomatically()
+    }
+
+    LaunchedEffect(updateState.message) {
+        val message = updateState.message ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(message)
+        viewModel.updateController.consumeMessage()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -174,6 +186,15 @@ fun KomikBrowserApp(viewModel: AppViewModel = viewModel()) {
             hostState = snackbarHostState,
             modifier = Modifier.align(Alignment.BottomCenter),
         )
+
+        if (updateState.dialogVisible) {
+            UpdateDialog(
+                state = updateState,
+                onConfirm = { viewModel.updateController.confirmAction() },
+                onDismiss = { viewModel.updateController.dismissDialog() },
+                onCancelDownload = { viewModel.updateController.cancelDownload() },
+            )
+        }
     }
 }
 
@@ -327,6 +348,7 @@ private fun SettingsRouteContent(
     onOpenRoute: (String) -> Unit,
 ) {
     val adblockState by viewModel.dnsAdblockController.state.collectAsState()
+    val updateState by viewModel.updateController.state.collectAsState()
     SettingsScreen(
         settings = viewModel.settings,
         onSearchEngineChange = { id ->
@@ -351,6 +373,8 @@ private fun SettingsRouteContent(
         showTitle = showTitle,
         proxyEnabled = viewModel.proxySettings.enabled,
         proxyHost = viewModel.proxySettings.host,
+        updateSubtitle = updateSettingsSubtitle(updateState),
+        onCheckUpdate = { viewModel.updateController.checkManually() },
     )
 }
 

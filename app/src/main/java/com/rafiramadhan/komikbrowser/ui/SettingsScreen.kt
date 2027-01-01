@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.DropdownMenu
@@ -69,6 +70,8 @@ fun SettingsScreen(
     showTitle: Boolean = true,
     proxyEnabled: Boolean = false,
     proxyHost: String = "",
+    updateSubtitle: String = "",
+    onCheckUpdate: () -> Unit = {},
 ) {
     var engineMenu by remember { mutableStateOf(false) }
     var themeMenu by remember { mutableStateOf(false) }
@@ -218,6 +221,16 @@ fun SettingsScreen(
                     }
                 }
             }
+        }
+        Spacer(Modifier.size(16.dp))
+        SettingsSection(title = "Tentang & Pembaruan") {
+            SettingsRow(
+                icon = Icons.Default.SystemUpdate,
+                title = "Periksa Pembaruan",
+                subtitle = updateSubtitle.ifBlank { "Versi aplikasi" },
+                onClick = onCheckUpdate,
+                tag = "settings-update",
+            )
         }
     }
 }

@@ -7,6 +7,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.rafiramadhan.komikbrowser.BuildConfig
 import com.rafiramadhan.komikbrowser.adblock.AdblockDnsController
 import com.rafiramadhan.komikbrowser.adblock.DnsAdblockStorage
 import com.rafiramadhan.komikbrowser.adblock.DnsCacheStore
@@ -43,12 +44,18 @@ import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.TranslationCache
 import com.rafiramadhan.komikbrowser.translator.TranslationSessionManager
 import com.rafiramadhan.komikbrowser.translator.TranslatorController
+import com.rafiramadhan.komikbrowser.update.AndroidUpdateInstaller
+import com.rafiramadhan.komikbrowser.update.UnavailableUpdateInstaller
+import com.rafiramadhan.komikbrowser.update.UpdateController
+import com.rafiramadhan.komikbrowser.update.UpdateInstaller
+import com.rafiramadhan.komikbrowser.update.UpdateRepository
 import android.webkit.CookieManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.File
 
 class AppViewModel(
     val store: KeyValueStore,
@@ -56,6 +63,8 @@ class AppViewModel(
     aiGateway: AiGateway? = null,
     imageLoader: PageImageLoader? = null,
     private val webViewFactory: ((Context) -> WebView)? = null,
+    updateInstaller: UpdateInstaller? = null,
+    updateApiBaseUrl: String = UpdateRepository.DEFAULT_API_BASE_URL,
 ) : ViewModel() {
     val settingsStore = AppSettingsStore(store)
     var settings by mutableStateOf(settingsStore.load())
@@ -146,6 +155,17 @@ class AppViewModel(
 
     /** WebView dibuat lewat ViewModel agar pool tetap hidup lintas route UI. */
     fun createWebView(context: Context): WebView = webViewFactory?.invoke(context) ?: WebView(context)
+
+    val updateController = UpdateController(
+        scope = viewModelScope,
+        httpClient = httpClient,
+        store = store,
+        installer = updateInstaller ?: appContext?.let { AndroidUpdateInstaller(it) } ?: UnavailableUpdateInstaller(),
+        downloadDir = appContext?.let { File(it.cacheDir, "updates") },
+        currentVersionName = BuildConfig.VERSION_NAME,
+        apiBaseUrl = updateApiBaseUrl,
+        autoCheckEnabled = appContext != null,
+    )
     fun start() {
         val saved = TabStateCodec.decode(store.getString(TABS_V2_KEY))
         if (saved.isNotEmpty()) {
