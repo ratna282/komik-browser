@@ -379,6 +379,8 @@ cache-hit; chunk yang seluruhnya cache-hit langsung `DONE` tanpa panggilan AI.
 - Di luar jangkauan builder: checklist perangkat nyata (SPA, bfcache, `content-visibility`,
   animasi fade-in, jam/iklan bergerak, tombol "Kembalikan asli") dicatat sebagai langkah
   manual pengguna setelah CI hijau.
+- Wajib ikut dikerjakan: perbaikan setting langsung berlaku (§8) dan lima bug tambahan
+  beserta test-nya (§9).
 
 ## 7. Verifikasi
 
@@ -485,3 +487,115 @@ paksa dan dibuka lagi.
 - File yang disentuh: `settings/AppSettingsStore.kt`, `translator/TranslatorController.kt`,
   `translator/PageTranslationController.kt`, `ui/AppViewModel.kt`,
   `ui/KomikBrowserApp.kt`, `ui/SettingsScreen.kt` (bila perlu), test terkait.
+
+## 9. Bug Lain dari Audit Systematic Debugging
+
+Audit Phase 1–2 (baca alur, telusuri asal nilai, bandingkan jalur yang bekerja)
+menemukan lima bug tambahan. Semuanya nyata di kode sekarang dan perbaikannya
+dimasukkan ke rencana yang sama.
+
+### 9.1 Cache terjemahan tidak pernah aktif di aplikasi
+
+- **Bukti:** `TranslationCache` hanya didefinisikan; tidak ada satu pun pemanggilan
+  `TranslationCache(...)` di kode produksi. `PageTranslationController` punya
+  `cache: TranslationCache? = null`, dan `AppViewModel` membuat controller sesi
+  (`translationSessions`, baris 132–139) tanpa mengisi `cache`. Akibatnya di aplikasi
+  nyata `cache == null` selalu: `sessionCacheHits` selalu 0, tombol "Hapus Cache (0)"
+  tidak menghapus apa pun, setiap "Terjemahkan Ulang"/chapter berulang mengirim ulang
+  semua teks & gambar ke AI, dan jalur cache-hit pada desain append (§5.5) tidak akan
+  pernah aktif.
+- **Perbaikan:** `AppViewModel` membuat satu `val translationCache = TranslationCache(store)`
+  dan memberikannya ke semua controller sesi lewat parameter `cache = translationCache`
+  (satu cache bersama, bukan per tab, agar hitungan dan "Hapus Cache" konsisten).
+  Panggil `translationCache.flush()` di `onCleared()` dan `onAppBackground()` agar
+  antrean persist tidak hilang saat proses dimatikan. `PageTranslationController.clearCache()`
+  tetap memanggil `cache.clearCache()`; sesi lain menyegarkan `cacheEntryCount` saat
+  panel dibuka (`attachOrOpenPanel`) / `syncSessionCounters`.
+- **Test:** `TranslationCacheWiringTest` (baru) atau di `SettingsLiveUpdateTest`:
+  dua sesi/controller dari `AppViewModel` berbagi cache; terjemahkan blok yang sama
+  di sesi kedua → 0 panggilan gateway (cache hit) dan `sessionCacheHits` naik;
+  `clearCache()` di satu controller membuat sesi lain tidak lagi mendapat hit.
+
+### 9.2 `textWarnings` tidak pernah di-reset
+
+- **Bukti:** `onTextBlocks` (baris 238–254) tidak menyalin `textWarnings = 0`, dan
+  `translateText` hanya menulis `textWarnings` di jalur gagal (baris 336, 369, 373);
+  jalur sukses tidak pernah menulis 0. `restartTranslation()` memang mengatur ulang
+  lewat `initialState()`, tetapi perpindahan chapter yang lewat `onTextBlocks`
+  (SPA, COLLECT, toggle Otomatis) tidak memanggilnya. Akibatnya "1 gagal" dan tombol
+  "Ulangi Gagal" dari chapter sebelumnya menempel terus walau chapter baru sukses
+  semua, dan tetap muncul walau retry berhasil.
+- **Perbaikan:** reset `textWarnings = 0` di `onTextBlocks` dan di awal setiap
+  `translateText`/`appendScannedBlocks` (state baru memakai `failedChunks` sebagai
+  sumber utama; `textWarnings` disamakan dengan `failedChunks` agar test/UI lama
+  tetap benar). Saat antrean selesai tanpa kegagalan, `failedChunks = 0` dan
+  `textWarnings = 0`; `error = null`.
+- **Test:** gagal 1 chunk di chapter A → scan chapter B semua sukses →
+  `textWarnings == 0`, `failedChunks == 0`, `error == null`; setelah retry sukses,
+  hitungan dan tombol "Ulangi Gagal" hilang.
+
+### 9.3 "Ulangi Gagal" teks mengirim ulang semua blok
+
+- **Bukti:** `BrowserScreen.kt` `onRetryFailed` (baris 1823–1825) memanggil
+  `translator.translateText()` setiap `textBlocks` tidak kosong dan tidak loading.
+  Itu memulai ulang seluruh antrean (semua blok, bukan hanya yang gagal); digabung
+  dengan §9.1 (cache null) artinya seluruh chapter dikirim ulang ke AI.
+- **Perbaikan:** hubungkan tombol "Ulangi Gagal" ke `retryFailedTextChunks()` (§5.5)
+  untuk teks; gambar tetap `retryFailedImages`. `onRetryFailed` tidak lagi memanggil
+  `translateText()`. Panel tetap memakai tag `page-translator-retry-failed`.
+- **Test:** 5 chunk, chunk 2 dan 4 gagal → retry hanya memanggil gateway untuk
+  isi chunk 2 dan 4; chunk 1, 3, 5 tidak dikirim ulang.
+
+### 9.4 `restartTranslation()` menghapus "Jeda di tab ini" dan mereset penghitung sesi
+
+- **Bukti:** `restartTranslation()` (baris 170–173) menimpa seluruh state dengan
+  `initialState()`. `initialState()` tidak mengisi `tabPaused` (jadi kembali `false`)
+  dan bukan sumber `sessionRequests`/`sessionCacheHits` (jadi tampil 0 sampai sync
+  berikutnya). `BrowserScreen` memanggil `restartTranslation()` di LaunchedEffect
+  navigasi (baris 722–743) dan di `autoCollectForTab` untuk `RESET_AND_COLLECT`, jadi
+  tab yang sengaja dijeda otomatis aktif lagi begitu pindah chapter/SPA dan langsung
+  ikut scan + kirim ke AI.
+- **Perbaikan:** jangan membangun ulang state dari nol. Ganti dengan
+  `resetForNewLoad()`/`beginLoad()` yang hanya mengosongkan hasil teks/gambar,
+  progress, error, dan diagnostik; secara eksplisit **mempertahankan** `tabPaused`,
+  `sessionRequests`, `sessionCacheHits`, dan field turunan pengaturan yang sudah
+  disinkronkan dari `settingsStore`. Bila `tabPaused == true`, `beginLoad`/scan/rescan
+  tidak boleh memulai pekerjaan apa pun (kecuali aksi manual eksplisit bila nanti
+  diinginkan; untuk sekarang tetap blokir).
+- **Test:** `setTabPaused(true)` → `restartTranslation()`/`beginLoad()` → `tabPaused`
+  masih true, `sessionRequests` tidak kembali 0, dan tidak ada panggilan gateway;
+  chapter berikutnya setelah unpause berjalan normal.
+
+### 9.5 "Muat Model" memakai endpoint/API key lama dan meninggalkan daftar model basi
+
+- **Bukti:** `AiSettingsScreen.kt` baris 157 memanggil `controller.loadModels()`
+  tanpa argumen; `TranslatorController.loadModels()` membaca `_state.value.ai`
+  (nilai tersimpan terakhir), padahal "Tes Koneksi" di layar yang sama mengirim
+  `AiSettings` dari isian draf (baris 162–170). Jadi user yang mengubah Base URL/API
+  key lalu menekan "Muat Model" sebelum menyimpan memuat model dari endpoint lama.
+  `availableModels` juga tidak pernah dikosongkan saat memuat ulang/mengganti
+  endpoint, sehingga chip model lama tetap tampil dan bisa tersimpan untuk endpoint
+  baru. Selain itu beberapa panggilan beruntun tidak punya penjaga hasil basi.
+- **Perbaikan:** `TranslatorController.loadModels(baseUrl, apiKey)` (atau menerima
+  `AiSettings` draf) memakai argumen dari layar; kosongkan `availableModels` di awal
+  dan saat simpan dengan endpoint berbeda; tambah penjaga generasi agar respons
+  permintaan lama diabaikan bila sudah ada permintaan baru. Operasi yang memakai
+  setting tersimpan (`translateText`, `translateImage`) membaca `settingsStore.state.value.ai`
+  (setelah §8), bukan salinan `_state.ai`. `AiSettingsScreen` mengirim draf `baseUrl`
+  dan `apiKey` ke `loadModels`; bila endpoint berubah setelah daftar dimuat, chip
+  daftar lama dibersihkan.
+- **Test:** `TranslatorControllerTest`/`AiSettingsScreenTest`: fake gateway mencatat
+  endpoint; `loadModels(baseUrl = draft)` memakai draf, bukan nilai tersimpan;
+  daftar lama hilang saat mulai memuat; hasil permintaan lama yang datang belakangan
+  tidak menimpa hasil permintaan baru; ganti Base URL lalu simpan mengosongkan
+  `availableModels`.
+
+### 9.6 Test dan file tambahan
+
+- File produksi tambahan: `ui/AppViewModel.kt` (wiring `TranslationCache` + flush),
+  `ui/translator/AiSettingsScreen.kt`, `translator/TranslatorController.kt`,
+  `ui/BrowserScreen.kt` (`onRetryFailed`).
+- Test: `TranslationCacheWiringTest` (baru), perluasan `SettingsLiveUpdateTest`,
+  `PageTranslationControllerTest`, `TranslatorControllerTest`, `AiSettingsScreenTest`,
+  `PageTranslatorPanelTest`.
+- Verifikasi tetap: `:app:testDebugUnitTest --rerun` hijau dan `:app:assembleDebug` hijau.
