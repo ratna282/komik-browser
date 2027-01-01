@@ -52,9 +52,9 @@ class PageScriptsBehaviorTest {
                 .directory(root)
                 .redirectErrorStream(true)
                 .start()
-            val output = proc.inputStream.bufferedReader().readText()
             val finished = proc.waitFor(60, TimeUnit.SECONDS)
             if (!finished) proc.destroyForcibly()
+            val output = proc.inputStream.bufferedReader().readText()
             assertEquals("JS behavior failures:\n$output", 0, if (finished) proc.exitValue() else -1)
         } finally {
             tmp.delete()

@@ -57,6 +57,12 @@ class PageTranslationController(
     private var imageJob: Job? = null
     @Volatile private var backgroundPaused = false
     @Volatile private var isBackgroundTab = false
+    private var resumeImageOnUnpause = false
+    private var lastImageOnlyVisible = false
+    private var lastImageReferer: String? = null
+    private var lastImageUserAgent: String? = null
+    private var lastImageCookie: String? = null
+    private var lastImageBypassCache = false
     @Volatile private var rateLimitedToSingle = false
     private val sessionRequests = AtomicInteger(0)
     private val sessionCacheHits = AtomicInteger(0)
@@ -123,6 +129,7 @@ class PageTranslationController(
     /** Jeda dengan sengaja di tab ini: batalkan proses berjalan dan blokir auto-translate. */
     fun setTabPaused(paused: Boolean) {
         if (paused) {
+            if (_state.value.imageBatchRunning) resumeImageOnUnpause = true
             invalidatePending()
             _state.update { state ->
                 state.copy(
@@ -144,6 +151,19 @@ class PageTranslationController(
             if (!st.restoredForCurrentLoad && textQueue.any { it.status == TextChunkStatus.PENDING }) {
                 _state.update { it.copy(isLoading = true) }
                 startTextWorker(textVersion)
+            }
+            if (resumeImageOnUnpause && !st.restoredForCurrentLoad && st.images.isNotEmpty()) {
+                resumeImageOnUnpause = false
+                startImageBatch(
+                    onlyVisible = lastImageOnlyVisible,
+                    referer = lastImageReferer,
+                    userAgent = lastImageUserAgent,
+                    cookie = lastImageCookie,
+                    bypassCache = lastImageBypassCache,
+                    onlyPending = true,
+                )
+            } else {
+                resumeImageOnUnpause = false
             }
         }
     }
@@ -497,6 +517,7 @@ class PageTranslationController(
     }
 
     fun translateText(bypassCache: Boolean = false) {
+        if (_state.value.tabPaused) return
         invalidateText()
         val blocks = _state.value.textBlocks
         if (blocks.isEmpty()) {
@@ -530,6 +551,7 @@ class PageTranslationController(
 
     /** "Ulangi Gagal" teks: hanya chunk berstatus FAILED yang diulang. */
     fun retryFailedTextChunks() {
+        if (_state.value.tabPaused) return
         if (textQueue.none { it.status == TextChunkStatus.FAILED }) return
         textQueue.forEach {
             if (it.status == TextChunkStatus.FAILED) {
@@ -743,6 +765,7 @@ class PageTranslationController(
     }
 
     fun restore() {
+        resumeImageOnUnpause = false
         invalidatePending()
         textQueue.clear()
         translationsById.clear()
@@ -860,6 +883,7 @@ class PageTranslationController(
     )
 
     fun cancelImageBatch() {
+        resumeImageOnUnpause = false
         invalidateImage()
         _state.update { state ->
             state.copy(
@@ -882,21 +906,30 @@ class PageTranslationController(
         cookie: String?,
         onlyFailed: Boolean = false,
         bypassCache: Boolean = false,
+        onlyPending: Boolean = false,
     ) {
+        if (_state.value.tabPaused) return
         invalidateImage()
         val current = _state.value
         rateLimitedToSingle = false
+        lastImageOnlyVisible = onlyVisible
+        lastImageReferer = referer
+        lastImageUserAgent = userAgent
+        lastImageCookie = cookie
+        lastImageBypassCache = bypassCache
         val targets = current.images.indices
             .filter { index ->
                 val image = current.images[index]
-                val statusOk = if (onlyFailed) {
-                    current.imageItems.firstOrNull { it.index == index }?.status == ImageItemStatus.ERROR
-                } else {
-                    true
+                val status = current.imageItems.firstOrNull { it.index == index }?.status
+                val statusOk = when {
+                    onlyFailed -> status == ImageItemStatus.ERROR
+                    onlyPending -> status == ImageItemStatus.PENDING
+                    else -> true
                 }
                 statusOk && (!onlyVisible || image.visible) && !(current.skipLikelyNonComic && image.likelyNonComic)
             }
             .sortedWith(compareByDescending<Int> { current.images[it].visible })
+        if (targets.isEmpty() && onlyPending) return
         if (targets.isEmpty()) {
             _state.update {
                 it.copy(

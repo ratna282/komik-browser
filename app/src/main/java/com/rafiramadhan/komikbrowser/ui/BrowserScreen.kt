@@ -248,7 +248,7 @@ fun BrowserScreen(
     val sessionDocToken = remember { mutableMapOf<String, String?>() }
 
     fun cancelFollowUps(tabId: String) {
-        followUpJobsByTab.remove(tabId)?.forEach { it.cancel() }
+        followUpJobsByTab.remove(tabId)?.toList()?.forEach { it.cancel() }
     }
 
     fun isScanBusy(tabId: String): Boolean = tabId in scanInFlight || tabId in settleInFlight
@@ -1155,6 +1155,7 @@ fun BrowserScreen(
 
     fun startTranslationForCurrentMode() {
         val state = translator.state.value
+        if (state.tabPaused) return
         when (state.mode) {
             PageTranslationMode.TEXT -> {
                 if (state.textBlocks.isNotEmpty() && !state.isLoading) {
@@ -2349,6 +2350,7 @@ fun BrowserScreen(
                     },
                     onRetryFailed = {
                         val s = translator.state.value
+                        if (s.tabPaused) return@PageTranslatorPanel
                         val view = activeWebView()
                         val cookie = runCatching {
                             CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
@@ -2367,6 +2369,9 @@ fun BrowserScreen(
                     onTranslateAgain = {
                         val s = translator.state.value
                         val view = activeWebView()
+                        val imagesHandledByTextBranch = s.mode == PageTranslationMode.ALL &&
+                            !s.isPlainText && s.textBlocks.isNotEmpty() && !s.tabPaused &&
+                            activeTab != null && view != null
                         val cookie = runCatching {
                             CookieManager.getInstance().getCookie(activeTab?.url.orEmpty())
                         }.getOrNull()
@@ -2422,7 +2427,7 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                        if (s.mode != PageTranslationMode.TEXT && s.images.isNotEmpty()) {
+                        if (s.mode != PageTranslationMode.TEXT && !imagesHandledByTextBranch && s.images.isNotEmpty()) {
                             if (s.visibleOnly) {
                                 translator.translateVisibleImages(
                                     referer = activeTab?.url,

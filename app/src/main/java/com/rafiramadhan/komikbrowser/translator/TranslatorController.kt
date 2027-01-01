@@ -33,7 +33,13 @@ class TranslatorController(
             settingsStore.state.collect { settings ->
                 _state.update { s ->
                     if (s.ai.baseUrl != settings.ai.baseUrl) {
-                        s.copy(ai = settings.ai, availableModels = emptyList(), modelsBaseUrl = null)
+                        modelLoadGeneration++
+                        s.copy(
+                            ai = settings.ai,
+                            availableModels = emptyList(),
+                            modelsBaseUrl = null,
+                            isLoading = false,
+                        )
                     } else {
                         s.copy(ai = settings.ai)
                     }
@@ -48,10 +54,16 @@ class TranslatorController(
 
     fun updateAiSettings(next: AiSettings) {
         val baseChanged = _state.value.ai.baseUrl != next.baseUrl
+        if (baseChanged) modelLoadGeneration++
         settingsStore.update { it.copy(ai = next) }
         _state.update { s ->
             if (baseChanged) {
-                s.copy(ai = next, availableModels = emptyList(), modelsBaseUrl = null)
+                s.copy(
+                    ai = next,
+                    availableModels = emptyList(),
+                    modelsBaseUrl = null,
+                    isLoading = false,
+                )
             } else {
                 s.copy(ai = next)
             }

@@ -50,6 +50,24 @@ test('dirty replacement wraps new chapter text under a fresh id', () => {
   const fresh = window.document.querySelector('[data-kb-tr="1"]');
   assert(fresh && fresh.textContent === 'Chapter two text', 'fresh wrapper missing/old text');
   assert(!window.document.querySelector('[data-kb-tr="0"]'), 'stale wrapper still present');
+  run(window, S.apply);
+  r = run(window, S.scanIncrAuto);
+  assert(r.stats.replaced === 0 && r.newBlocks.length === 0, `retired id leaked into replaced: ${JSON.stringify(r)}`);
+});
+
+test('pending wrapper overwritten by new chapter text is rewrapped, not applied with old translation', () => {
+  const { window } = dom('<article><p>Queued chapter text</p></article>');
+  run(window, S.scanResetAuto);
+  const span = window.document.querySelector('[data-kb-tr]');
+  assert(span.getAttribute('data-kb-tr-state') === 'pending', 'expected pending state');
+  span.textContent = 'Fresh chapter text';
+  const r = run(window, S.scanIncrAuto);
+  assert(r.stats.dirty === 1, `pending dirty not detected: ${JSON.stringify(r.stats)}`);
+  assert(r.newBlocks.length === 1 && r.newBlocks[0].text === 'Fresh chapter text' && r.newBlocks[0].id === 1,
+    `pending rewrap failed: ${JSON.stringify(r.newBlocks)}`);
+  run(window, S.apply);
+  const fresh = window.document.querySelector('[data-kb-tr="1"]');
+  assert(fresh && fresh.textContent === 'T1', `fresh pending not applied: ${fresh && fresh.textContent}`);
 });
 
 test('applyTranslations does not consume auto-retry budget', () => {

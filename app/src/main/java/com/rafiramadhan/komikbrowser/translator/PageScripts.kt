@@ -317,6 +317,7 @@ object PageScripts {
             window.__kbTrNextId = 0;
             window.__kbTrApplied = {};
             window.__kbTrAutoRetryCount = {};
+            window.__kbTrRetired = {};
             window.__kbTrApplying = false;
             window.__kbTrDirty = false;
             window.__kbTrDocToken = null;
@@ -382,6 +383,7 @@ object PageScripts {
                   window.__kbTrDedupe = {};
                   window.__kbTrApplied = {};
                   window.__kbTrAutoRetryCount = {};
+                  window.__kbTrRetired = {};
                   window.__kbTrNextId = 0;
                   window.__kbTrDirty = false;
                 }
@@ -389,6 +391,7 @@ object PageScripts {
                 if (!window.__kbTrDedupe) window.__kbTrDedupe = {};
                 if (!window.__kbTrApplied) window.__kbTrApplied = {};
                 if (!window.__kbTrAutoRetryCount) window.__kbTrAutoRetryCount = {};
+                if (!window.__kbTrRetired) window.__kbTrRetired = {};
                 if (typeof window.__kbTrNextId !== 'number') window.__kbTrNextId = 0;
                 var skipTags = {
                   SCRIPT: 1, STYLE: 1, NOSCRIPT: 1, TEMPLATE: 1, TEXTAREA: 1, SVG: 1,
@@ -499,6 +502,31 @@ object PageScripts {
                   stats.scanned = stats.scanned + 1;
                   return true;
                 }
+                function rewrapDirty(node, dId) {
+                  var newText = node.textContent || '';
+                  var key = norm(newText);
+                  if (autoScope && !manual && (window.__kbTrAutoRetryCount[key] || 0) >= retryLimit) {
+                    seenApplied[dId] = true;
+                    stats.limitReached = 1;
+                    return;
+                  }
+                  if (manual) window.__kbTrAutoRetryCount[key] = 0;
+                  if (node.__kbTrWrapped && node.parentNode) {
+                    var tn = document.createTextNode(newText);
+                    node.parentNode.replaceChild(tn, node);
+                    var wrapped = wrapNode(tn, newText, true);
+                    if (wrapped) {
+                      window.__kbTrRetired[dId] = true;
+                      seenApplied[dId] = true;
+                      if (!manual) {
+                        window.__kbTrAutoRetryCount[key] = (window.__kbTrAutoRetryCount[key] || 0) + 1;
+                      }
+                    }
+                  } else {
+                    seenApplied[dId] = true;
+                    stats.alreadyDone++;
+                  }
+                }
                 var visited = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
                 function walk(root) {
                   if (!root) return;
@@ -528,32 +556,15 @@ object PageScripts {
                             // Node ditimpa teks baru (mis. SPA mengganti isi di tempat):
                             // lepaskan pembungkus lama dan bungkus ulang teks BARU.
                             stats.dirty++;
-                            var newText = node.textContent || '';
-                            var key = norm(newText);
-                            if (autoScope && !manual && (window.__kbTrAutoRetryCount[key] || 0) >= retryLimit) {
-                              seenApplied[dId] = true;
-                              stats.limitReached = 1;
-                              continue;
-                            }
-                            if (node.__kbTrWrapped && node.parentNode) {
-                              if (manual) window.__kbTrAutoRetryCount[key] = 0;
-                              var tn = document.createTextNode(newText);
-                              node.parentNode.replaceChild(tn, node);
-                              var wrapped = wrapNode(tn, newText, true);
-                              if (wrapped) {
-                                seenApplied[dId] = true;
-                                if (!manual) {
-                                  window.__kbTrAutoRetryCount[key] = (window.__kbTrAutoRetryCount[key] || 0) + 1;
-                                }
-                              }
-                            } else {
-                              seenApplied[dId] = true;
-                              stats.alreadyDone++;
-                            }
+                            rewrapDirty(node, dId);
                           } else {
                             seenApplied[dId] = true;
                             stats.alreadyDone++;
                           }
+                        } else if (node.__kbTrWrapped && node.textContent !== (node.__kbTrOriginalText || '')) {
+                          // Node masih pending tetapi teksnya sudah ditimpa chapter baru.
+                          stats.dirty++;
+                          rewrapDirty(node, dId);
                         } else {
                           seenApplied[dId] = true;
                           stats.alreadyDone++;
@@ -621,11 +632,18 @@ object PageScripts {
                     if (window.__kbTrTitleId === undefined || tState) {
                       if (!(autoScope && !manual && (window.__kbTrAutoRetryCount[tKey] || 0) >= retryLimit)) {
                         if (manual) window.__kbTrAutoRetryCount[tKey] = 0;
+                        var oldTitleId = window.__kbTrTitleId;
                         var tAssigned = assign(titleNorm);
                         if (tAssigned) {
+                          if (oldTitleId !== undefined && oldTitleId !== tAssigned.id) {
+                            window.__kbTrRetired[String(oldTitleId)] = true;
+                          }
                           window.__kbTrTitleId = tAssigned.id;
                           window.__kbTrTitleOriginal = titleNorm;
                           if (tAssigned.fresh) window.__kbTrOriginal[tAssigned.id] = titleNorm;
+                          if (!manual) {
+                            window.__kbTrAutoRetryCount[tKey] = (window.__kbTrAutoRetryCount[tKey] || 0) + 1;
+                          }
                           stats.scanned++;
                         }
                       }
@@ -642,7 +660,7 @@ object PageScripts {
                 }
                 var replaced = 0;
                 Object.keys(window.__kbTrApplied).forEach(function(k) {
-                  if (!seenApplied[k] && !document.querySelector('[data-kb-tr="' + k + '"]')) replaced++;
+                  if (!window.__kbTrRetired[k] && !seenApplied[k] && !document.querySelector('[data-kb-tr="' + k + '"]')) replaced++;
                 });
                 stats.replaced = replaced;
                 window.__kbTrDirty = false;

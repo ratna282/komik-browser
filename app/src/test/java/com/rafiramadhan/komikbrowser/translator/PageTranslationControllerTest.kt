@@ -1052,4 +1052,22 @@ class PageTranslationControllerTest {
         advanceUntilIdle()
         assertEquals(callsBefore, gateway.pageCalls.size)
     }
+
+    @Test fun pausedTabRejectsManualTextAndImageStarts() = runTest {
+        gateway.pageResult = listOf("Hello")
+        gateway.imageResult = emptyList()
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        controller.onImages(listOf(PageImage("https://s.test/a.png", 800, 1200)))
+        controller.setTabPaused(true)
+
+        controller.translateText()
+        controller.retryFailedTextChunks()
+        controller.translateAllImages()
+
+        advanceUntilIdle()
+        assertEquals(0, gateway.pageCalls.size)
+        assertFalse(controller.state.value.isLoading)
+        assertFalse(controller.state.value.imageBatchRunning)
+    }
 }
