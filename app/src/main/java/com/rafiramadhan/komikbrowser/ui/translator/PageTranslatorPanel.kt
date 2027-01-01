@@ -90,6 +90,7 @@ fun PageTranslatorPanel(
     onToggleCollapsed: (Boolean) -> Unit = {},
     onRetryFailed: () -> Unit = {},
     onTranslateAgain: () -> Unit = {},
+    onRescanRemaining: () -> Unit = {},
     onClearCache: () -> Unit = { controller.clearCache() },
     onTogglePeekOriginal: () -> Unit = { controller.togglePeekOriginal() },
     onSkipNonComicChange: (Boolean) -> Unit = { controller.setSkipLikelyNonComic(it) },
@@ -444,6 +445,7 @@ fun PageTranslatorPanel(
                 }
 
                 val showProgressBox = state.isLoading || state.imageBatchRunning ||
+                    (state.isScanningText && state.progressTotal == 0) ||
                     state.unifiedProgressText() != null ||
                     state.progressTotal > 0 || state.imageProgressTotal > 0
                 if (showProgressBox) {
@@ -457,13 +459,21 @@ fun PageTranslatorPanel(
                             modifier = Modifier.fillMaxWidth().padding(12.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            if (state.isLoading || state.imageBatchRunning) {
+                            if (state.isLoading || state.imageBatchRunning || state.isScanningText) {
                                 LinearProgressIndicator(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(6.dp)
                                         .clip(RoundedCornerShape(50))
                                         .testTag("page-translator-loading"),
+                                )
+                            }
+                            if (state.isScanningText && state.progressTotal == 0) {
+                                Text(
+                                    "Memindai teks baru…",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.testTag("page-translator-scanning"),
                                 )
                             }
                             Row(
@@ -555,6 +565,14 @@ fun PageTranslatorPanel(
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
+                    if (!state.isPlainText && (state.scanDiagnostics != null || state.textBlocks.isNotEmpty())) {
+                        Text(
+                            "${state.textBlocks.size} blok • ${state.progressTotal} batch • ${state.failedChunks} gagal",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("page-translator-scan-summary"),
+                        )
+                    }
                 }
 
                 if (state.mode == PageTranslationMode.IMAGE || state.mode == PageTranslationMode.ALL) {
@@ -584,7 +602,7 @@ fun PageTranslatorPanel(
                     }
                 }
 
-                if (state.imageProgressFailed > 0 || state.textWarnings > 0) {
+                if (state.failedChunks > 0 || state.imageProgressFailed > 0 || state.textWarnings > 0) {
                     OutlinedButton(
                         onClick = onRetryFailed,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("page-translator-retry-failed"),
@@ -619,12 +637,22 @@ fun PageTranslatorPanel(
                     }
                 }
 
+                if (!state.isPlainText && (state.textBlocks.isNotEmpty() || state.autoTranslate)) {
+                    OutlinedButton(
+                        onClick = onRescanRemaining,
+                        enabled = !state.isScanningText,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("page-translator-rescan-remaining"),
+                    ) {
+                        Text("Pindai Ulang Sisa")
+                    }
+                }
+
                 OutlinedButton(
                     onClick = onTranslateAgain,
                     enabled = !state.isLoading && !state.imageBatchRunning,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("page-translator-retranslate"),
                 ) {
-                    Text("Terjemahkan Ulang")
+                    Text("Terjemahkan Ulang Semua")
                 }
 
                 OutlinedButton(
@@ -746,7 +774,7 @@ private fun TranslatorMiniBar(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
         Column(modifier = Modifier.fillMaxWidth().navigationBarsPadding()) {
-            if (state.imageBatchRunning || state.isLoading) {
+            if (state.imageBatchRunning || state.isLoading || state.isScanningText) {
                 LinearProgressIndicator(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -798,7 +826,7 @@ private fun TranslatorMiniBar(
                         onClick = onCancelImageBatch,
                     )
                 }
-                if (state.imageProgressFailed > 0 || state.textWarnings > 0) {
+                if (state.failedChunks > 0 || state.imageProgressFailed > 0 || state.textWarnings > 0) {
                     MiniBarAction(
                         icon = Icons.Default.Refresh,
                         label = "Ulangi Gagal",
@@ -941,6 +969,7 @@ private fun PageTranslationState.unifiedProgressText(): String? {
 }
 
 private fun miniStatusText(state: PageTranslationState): String = when {
+    state.isScanningText && state.progressTotal == 0 -> "Memindai teks baru…"
     state.imageBatchRunning -> "Menerjemahkan gambar..."
     state.isLoading -> "Menerjemahkan teks..."
     state.error != null -> "Terjemahan berhenti karena kesalahan."

@@ -2,6 +2,8 @@ package com.rafiramadhan.komikbrowser.ui
 
 import android.graphics.Bitmap
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
@@ -23,6 +25,8 @@ import com.rafiramadhan.komikbrowser.translator.PageImageBytes
 import com.rafiramadhan.komikbrowser.translator.PageImageLoader
 import com.rafiramadhan.komikbrowser.translator.PageTranslationController
 import com.rafiramadhan.komikbrowser.translator.PageTranslationMode
+import com.rafiramadhan.komikbrowser.translator.ScannedTextBlock
+import com.rafiramadhan.komikbrowser.translator.ScanTrigger
 import com.rafiramadhan.komikbrowser.translator.TranslationBlock
 import com.rafiramadhan.komikbrowser.ui.theme.KomikBrowserTheme
 import com.rafiramadhan.komikbrowser.ui.translator.PageTranslatorPanel
@@ -74,11 +78,15 @@ class PageTranslatorPanelTest {
         override suspend fun testConnection(settings: AiSettings) = Unit
 
         override suspend fun translatePageText(settings: AiSettings, blocks: List<String>): List<String?> {
+            val callIndex = pageCallIndex++
+            gates.getOrNull(callIndex)?.await()
             gate?.await()
             pageError?.let { throw it }
             return pageResult
         }
 
+        var gates: List<CompletableDeferred<Unit>> = emptyList()
+        private var pageCallIndex = 0
         var imageGate: CompletableDeferred<Unit>? = null
         var detectCalls = 0
 
@@ -151,6 +159,9 @@ class PageTranslatorPanelTest {
         onToggleVisibleOnly: (Boolean) -> Unit = { controller.setVisibleOnly(it) },
         collapsed: Boolean = false,
         onToggleCollapsed: (Boolean) -> Unit = {},
+        onRetryFailed: () -> Unit = { controller.retryFailedTextChunks() },
+        onTranslateAgain: () -> Unit = { controller.translateText(bypassCache = true) },
+        onRescanRemaining: () -> Unit = {},
     ) {
         compose.setContent {
             KomikBrowserTheme {
@@ -167,6 +178,9 @@ class PageTranslatorPanelTest {
                     onToggleVisibleOnly = onToggleVisibleOnly,
                     collapsed = collapsed,
                     onToggleCollapsed = onToggleCollapsed,
+                    onRetryFailed = onRetryFailed,
+                    onTranslateAgain = onTranslateAgain,
+                    onRescanRemaining = onRescanRemaining,
                 )
             }
         }
@@ -553,6 +567,96 @@ class PageTranslatorPanelTest {
         compose.waitForIdle()
 
         assertTrue(expanded)
+    }
+
+    @Test fun rescanRemainingButtonInvokesCallbackAndHasTag() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo", "Dunia"))
+        var rescanned = 0
+
+        showPanel(controller, onRescanRemaining = { rescanned++ })
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-rescan-remaining").performScrollTo().assertExists()
+        compose.onNodeWithText("Pindai Ulang Sisa").assertExists()
+        compose.onNodeWithTag("page-translator-rescan-remaining").performClick()
+        compose.waitForIdle()
+        assertEquals(1, rescanned)
+    }
+
+    @Test fun rescanRemainingDisabledWhileScanningText() {
+        val controller = newController()
+        controller.setAutoTranslate(true)
+        val gen = controller.beginLoad(ScanTrigger.PAGE_FINISHED, "https://s.test/ch1")
+        controller.setScanningText(gen, true)
+
+        showPanel(controller)
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-rescan-remaining").performScrollTo().assertIsNotEnabled()
+    }
+
+    @Test fun scanSummaryShowsBlockBatchFailedCounts() {
+        val controller = newController()
+        gateway.pageResult = List(142) { "Terjemahan $it" }
+        val gen = controller.beginLoad(ScanTrigger.PAGE_FINISHED, "https://s.test/ch1")
+        val blocks = List(142) { ScannedTextBlock(it, "b".repeat(120)) }
+        controller.appendScannedBlocks(gen, blocks, ScanTrigger.DOM_SETTLE, "https://s.test/ch1")
+        assertEquals(142, controller.state.value.textBlocks.size)
+        assertEquals(5, controller.state.value.progressTotal)
+        assertEquals(0, controller.state.value.failedChunks)
+
+        showPanel(controller)
+        compose.waitForIdle()
+
+        compose.onNodeWithTag("page-translator-scan-summary", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("page-translator-scan-summary", useUnmergedTree = true)
+            .assertTextEquals("142 blok • 5 batch • 0 gagal")
+    }
+
+    @Test fun miniBarShowsScanningNewTextAndLiveBatchTotals() {
+        val controller = newController()
+        val gen = controller.beginLoad(ScanTrigger.PAGE_FINISHED, "https://s.test/ch1")
+        controller.setScanningText(gen, true)
+
+        showPanel(controller, collapsed = true)
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-status-text", useUnmergedTree = true)
+            .assertTextEquals("Memindai teks baru…")
+
+        val firstDone = CompletableDeferred<Unit>().apply { complete(Unit) }
+        gateway.gates = listOf(firstDone, CompletableDeferred(), CompletableDeferred())
+        gateway.pageResult = listOf("A", "B", "C")
+        val blocks = List(3) { ScannedTextBlock(it, "x".repeat(3600)) }
+        controller.appendScannedBlocks(gen, blocks, ScanTrigger.MUTATION, "https://s.test/ch1")
+        assertEquals(3, controller.state.value.progressTotal)
+        assertEquals(1, controller.state.value.progressChunk)
+
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-progress-summary", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("page-translator-progress-summary", useUnmergedTree = true)
+            .assertTextContains("1/3", substring = true)
+    }
+
+    @Test fun retryFailedAppearsWhenFailedChunksAndHidesAfterRetry() {
+        val controller = newController()
+        controller.onTextBlocks(listOf("Halo"))
+        gateway.pageError = AiException("HTTP 500: error")
+        controller.translateText()
+        compose.waitForIdle()
+        assertEquals(1, controller.state.value.failedChunks)
+
+        showPanel(controller)
+        compose.waitForIdle()
+        compose.onNodeWithTag("page-translator-retry-failed").performScrollTo().assertExists()
+
+        gateway.pageError = null
+        gateway.pageResult = listOf("Hello")
+        compose.onNodeWithTag("page-translator-retry-failed").performClick()
+        compose.waitForIdle()
+
+        assertEquals(0, controller.state.value.failedChunks)
+        compose.onNodeWithTag("page-translator-retry-failed").assertDoesNotExist()
     }
 
     private companion object {

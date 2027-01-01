@@ -2293,6 +2293,51 @@ fun BrowserScreen(
                     },
                     onCancelImageBatch = { translator.cancelImageBatch() },
                     onToggleVisibleOnly = { translator.setVisibleOnly(it) },
+                    onRescanRemaining = {
+                        val t = activeTab
+                        val view = activeWebView()
+                        val s = translator.state.value
+                        if (t != null && view != null && !s.isPlainText && !isScanBusy(t.id)) {
+                            if (s.restoredForCurrentLoad) {
+                                cancelScanJobs(t.id)
+                                observerAttached -= t.id
+                                translator.clearRestoredForCurrentLoad()
+                                val gen = translator.beginLoad(ScanTrigger.MANUAL, t.url)
+                                settleInFlight += t.id
+                                scope.launch {
+                                    try {
+                                        waitForDomSettle(view, t.id)
+                                        val cur = translator.state.value
+                                        if (!tabStillValid(t.id, null) || cur.tabPaused) return@launch
+                                        if (cur.loadGeneration != gen) return@launch
+                                        runTextScan(
+                                            tabId = t.id,
+                                            view = view,
+                                            target = translator,
+                                            generation = gen,
+                                            reset = true,
+                                            autoScope = false,
+                                            manual = false,
+                                            trigger = ScanTrigger.MANUAL,
+                                        )
+                                    } finally {
+                                        settleInFlight -= t.id
+                                    }
+                                }
+                            } else {
+                                runTextScan(
+                                    tabId = t.id,
+                                    view = view,
+                                    target = translator,
+                                    generation = translator.state.value.loadGeneration,
+                                    reset = false,
+                                    autoScope = false,
+                                    manual = true,
+                                    trigger = ScanTrigger.MANUAL,
+                                )
+                            }
+                        }
+                    },
                     onRetryFailed = {
                         val s = translator.state.value
                         val view = activeWebView()
