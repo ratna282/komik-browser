@@ -73,8 +73,13 @@ jobs:
             echo "Secret KEYSTORE_BASE64 belum diisi di repository."
             exit 1
           fi
-          CLEAN="$(printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n\t')"
-          echo "Panjang base64: ${#CLEAN}"
+          CLEAN="$(printf '%s' "$KEYSTORE_BASE64" | tr -d " \r\n\t'\"")"
+          NONB64="$(printf '%s' "$CLEAN" | LC_ALL=C tr -d 'A-Za-z0-9+/=')"
+          echo "Panjang base64: ${#CLEAN}, karakter tidak valid: ${#NONB64}"
+          if [ "${#CLEAN}" -lt 100 ]; then
+            echo "Isi KEYSTORE_BASE64 terlalu pendek (${#CLEAN} karakter). Pastikan yang ditempel adalah hasil base64 dari file .jks."
+            exit 1
+          fi
           if ! printf '%s' "$CLEAN" | base64 --decode > "$RUNNER_TEMP/release.keystore" 2> "$RUNNER_TEMP/b64.err"; then
             echo "Isi secret KEYSTORE_BASE64 bukan base64 yang valid."
             cat "$RUNNER_TEMP/b64.err"
