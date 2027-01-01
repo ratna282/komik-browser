@@ -1,0 +1,368 @@
+# Auto-Translate Next Chapter — Desain Lengkap (Scan Teks Tuntas & Append Batch)
+
+Tanggal: 2027-01-01
+Proyek: Komik Browser (`C:\Users\RafiRamadhan\ApkProjects\komik-browser`)
+Branch: `feature/android-browser-komik`
+Sumber ide: `gemini-code-1798783059953.txt` (rencana 7 task) + keputusan brainstorming.
+
+## 1. Maksud dan Kenapa
+
+Saat pengguna berpindah ke chapter berikutnya (klik Next Chapter, swipe, URL berubah,
+reload, Back/Forward, atau konten diganti via AJAX di URL yang sama), auto-translate
+harus memindai **seluruh** teks chapter — bukan hanya batch awal — dan paragraf yang
+baru muncul belakangan harus **menyambung antrean batch** (`3/3` → `5/5`) tanpa
+mengulang atau menerjemahkan ulang batch yang sudah selesai.
+
+Pengguna saat ini harus refresh manual lalu menekan terjemahkan ulang ketika chapter
+hanya terbaca sebagian. Tujuan desain ini adalah menghapus kebutuhan itu.
+
+## 2. Tujuan, Non-Tujuan, Anti-Tujuan
+
+**Tujuan**
+- Scan teks 100% tuntas untuk chapter baru di semua jalur navigasi di atas.
+- Konten yang muncul bertahap (AJAX, lazy-render, fade-in, scroll) menambah batch
+  secara inkremental; batch lama tidak dikirim ulang ke AI.
+- Aksi pemulihan 1 ketuk: "Pindai Ulang Sisa", "Terjemahkan Ulang Semua", "Ulangi Gagal".
+- Diagnostik ringan yang membedakan "3/3 terscan" vs "5 batch terscan tapi berhenti di 3".
+- Tidak ada loop request AI pada halaman dengan jam/ticker/iklan beranimasi.
+
+**Non-tujuan**
+- Tidak mengubah mode Gambar (overlay, slicer, vision) dan tidak mengubah alur `.txt`.
+- Tidak menambah dependensi baru; tetap WebView + Kotlin + Compose yang ada.
+- Tidak memperbaiki situs yang memblokir WebView atau memuat teks di dalam canvas.
+
+**Anti-tujuan**
+- Menghabiskan kuota AI karena memindai footer, komentar, rekomendasi, atau ticker.
+- Mengulang terjemahan blok yang sudah selesai setiap kali rescan.
+- Memperlambat pembukaan halaman lebih dari ~3 detik karena menunggu DOM.
+- Mengirim sinyal yang tidak perlu ke halaman (bridge JS baru yang membuka permukaan serang).
+
+## 3. Batasan
+
+- Kotlin + Compose/Material 3, Rust core tidak tersentuh, minSdk 26.
+- UI dan error berbahasa Indonesia; pertahankan `Modifier.testTag(...)` yang ada;
+  tag baru ditambahkan, bukan mengganti yang lama.
+- Semua pekerjaan teks berjalan di `viewModelScope` / sesi per-tab yang sudah ada
+  (`TabTranslationSession`); pindah tab, buka menu, atau buka panel tidak boleh
+  membatalkan `textJob`.
+- Tidak ada perangkat Android/emulator di mesin lokal: verifikasi lokal = unit test +
+  Robolectric; perilaku WebView nyata (SPA, bfcache, `content-visibility`,
+  `MutationObserver`) hanya bisa diverifikasi lewat checklist perangkat.
+- Tidak ada commit file log di root repo.
+
+## 4. Pendekatan dan Keputusan
+
+### 4.1 Cakupan rescan otomatis (dipilih: A)
+
+- **A (dipilih):** rescan otomatis hanya aktif saat Otomatis ON di mode yang mencakup
+  Teks, pada tab aktif, dan **melewati** selector umum (`footer`, `nav`,
+  `[role=navigation]`, `[role=contentinfo]`, komentar, rekomendasi, sidebar) serta teks
+  angka/jam. Teks di luar itu (mis. spoiler/expand) diambil lewat tombol manual
+  "Pindai Ulang Sisa" yang tidak memakai daftar kecualian.
+- B: hanya memindai kontainer teks terbesar — lebih hemat tapi rapuh antar situs.
+- C: pindai semua teks terlihat — paling sederhana, risiko token paling tinggi.
+
+Alasan memilih A: biaya token terlindungi tanpa mengorbankan paragraf chapter yang
+berada di kontainer tak lazim (scan awal dan scan manual tetap tanpa kecualian).
+
+### 4.2 Sinyal JS → Kotlin untuk observer (dipilih: polling probe)
+
+- **Dipilih:** `MutationObserver` + listener scroll di JS hanya menyalakan flag
+  (`window.__kbTrDirty = true`, di-throttle 800–1000 ms). Loop Kotlin ringan per tab
+  aktif (tiap 800 ms) memanggil `textRescanProbeScript()` yang mengembalikan
+  `{dirty, href}`. Hanya bila `dirty` atau `href` berubah, Kotlin menjalankan pass scan.
+- Ditolak: `addJavascriptInterface` bridge — menambah permukaan serang dan jalur
+  lifecycle baru, padahal pola loop + observer JS sudah dipakai untuk gambar dinamis
+  (`dynamicImageObserverScript` + loop 1200 ms).
+- Efek samping menguntungkan: probe membawa `location.href`, jadi perubahan URL SPA
+  yang lolos dari `doUpdateVisitedHistory` tetap terdeteksi saat loop berjalan.
+
+### 4.3 Identitas blok (dipilih: id monotonik = indeks daftar blok)
+
+- **Dipilih:** pertahankan `data-kb-tr="<id>"` sebagai satu-satunya id; id monotonik
+  global per dokumen (`window.__kbTrNextId`), tidak pernah dipakai ulang. `applyTranslationsScript`
+  tetap mencocokkan `translations[id]`, dan controller menyimpan blok berindeks `id`
+  (indeks array Kotlin == id JS). Karena setiap id baru dikembalikan tepat sekali oleh
+  pass yang membuatnya dan berurutan, indeks tetap padat.
+- Ditolak: id opaque (UUID/hash) + map di Kotlin — lebih tahan terhadap reset, tapi
+  memaksa rombak `applyTranslationsScript`, `filled` array, dan semua test apply tanpa
+  manfaat nyata karena reset penuh selalu diikuti scan ulang dari id 0.
+- Aturan keras: `reset=true` hanya untuk dokumen baru / "Terjemahkan Ulang Semua";
+  rescan inkremental selalu `reset=false` sehingga id lama tidak bergeser.
+
+## 5. Desain
+
+### 5.1 Kontrak penanda DOM (`PageScripts.kt`)
+
+Setiap text node yang diterjemahkan dibungkus `<span data-kb-tr="id" data-kb-tr-state="queued">`
+dengan properti JS `__kbTrWrapped`, `__kbTrOriginalText`. Tambahan state global:
+
+- `window.__kbTrApplied` — map `id → teks terjemahan yang terakhir ditulis`.
+- `window.__kbTrApplyCount` — map `id → berapa kali ditulis (guard ticker, maks 2 auto per load)`.
+- `window.__kbTrApplying` — true selama `applyTranslationsScript` menulis DOM.
+- `window.__kbTrOriginal`, `__kbTrDedupe`, `__kbTrNextId` — seperti sekarang.
+
+Script yang berubah / baru:
+
+1. `scanTextScript(reset, includeAttrs, includeTitle, autoScope) -> JSON`
+   Menggantikan `collectTextScript`. Payload:
+   `{"newBlocks":[{"id":12,"text":"..."}],"stats":{"scanned":n,"skipped":{"hidden":n,"alreadyDone":n,"nonText":n,"tooShort":n,"excludedTag":n,"excludedChrome":n,"limitReached":n},"dirty":n,"replaced":n,"href":"..."},"more":true|false}`
+   - `reset=true`: unwrap semua span kembali ke text node asli, pulihkan atribut/title,
+     kosongkan semua map + `nextId=0`, lalu walk penuh. (Perilaku sama seperti reset sekarang.)
+   - `reset=false` (inkremental): walk DOM; node tanpa pembungkus → bungkus dengan id baru;
+     node ber-state `done` yang `textContent`-nya ≠ `__kbTrApplied[id]` → **dirty**:
+     lepaskan pembungkus lama, bungkus ulang dengan id baru, masukkan ke `newBlocks`.
+     Node yang sudah `data-kb-tr` dilewati. Dedupe teks (`__kbTrDedupe`) tetap: teks
+     identik dengan id lama tidak dikembalikan lagi; teks terjemahannya otomatis
+     menempel saat `applyTranslationsScript` berikutnya dijalankan.
+   - `autoScope=true`: lewati elemen yang cocok daftar kecualian (lihat 5.4) dan teks
+     pola ticker (5.4). Teks angka/URL/email tetap ditolak `isTranslatable`.
+   - Batas per panggilan tetap 80 node / 8.000 karakter (melindungi bridge Android–JS);
+     `more=true` bila budget habis dan masih ada kandidat → Kotlin memanggil lagi.
+     Tidak ada batas keras lintas panggilan (konstanta `MAX_COLLECTED_TEXT_BLOCKS`
+     dihapus; pengaman loop: maks 200 panggilan per pass).
+   - Walk tetap masuk iframe same-origin dan open Shadow DOM; hanya membungkus text node
+     sehingga `<a>`, `<b>`, `<i>`, `<br>` tidak rusak.
+2. `applyTranslationsScript(translations: List<String?>) -> Boolean`
+   Signature dan arti indeks tidak berubah. Tambahan: set `window.__kbTrApplying=true`
+   di awal dan `false` di `finally`; untuk setiap span yang ditulis, isi
+   `__kbTrApplied[id]=teks`, naikkan `__kbTrApplyCount[id]`, set
+   `data-kb-tr-state="done"`. Atribut/title mengikuti `__kbTrAttrMap`/`__kbTrTitleId`
+   seperti sekarang.
+3. `restoreTextScript()` — seperti sekarang, ditambah membersihkan `__kbTrApplied`,
+   `__kbTrApplyCount`, `__kbTrApplying`, `__kbTrDirty`, dan memanggil cleanup observer teks.
+4. `domSignatureScript()` — probe DOM-settle: `{href, ready, candidates, textLen}`
+   dihitung dari elemen kandidat (`h1..h6,p,li,blockquote,figcaption,td,th,dt,dd,a,button,label,summary,legend`)
+   yang belum ber-`data-kb-tr`, tidak di overlay/reader. `candidates` = jumlah elemen
+   dengan teks tidak kosong; `textLen` = total panjang teks ternormalisasi.
+5. `domMarkerScript()` — tetap seperti sekarang (`[data-kb-tr]` → hasText, overlay → hasImage).
+6. `textRescanObserverScript(throttleMs)` / `removeTextRescanObserverScript()`
+   `MutationObserver` pada `document.body` (`childList`, `subtree`, `characterData`;
+   array `attributes` tidak perlu) yang mengabaikan target di dalam `#kb-tr-overlay-root`,
+   `#kb-reader`, atau saat `__kbTrApplying`. Listener `scroll` (passive, capture) dan
+   `load`. Semua hanya menyetel `window.__kbTrDirty=true` setelah throttle 800 ms
+   (scroll 1000 ms). Cleanup disimpan di `window.__kbTextObserverCleanup`.
+7. `textRescanProbeScript()` — `{dirty: bool, href: string}`; `consume=true` versi
+   mengembalikan sekaligus mereset flag (`consumeTextDirtyScript()` dapat digabung
+   sebagai parameter).
+
+Visibilitas (`visible(el)` di scan):
+- Mode teks: elemen dianggap layak bila **tidak** ada leluhur (sampai `body`) dengan
+  `display:none`, `visibility:hidden|collapse`, atau atribut `hidden`. `opacity:0`,
+  `content-visibility:auto`, dan posisi di luar viewport **tidak** menggugurkan.
+  `getClientRects().length` tidak lagi menjadi syarat untuk teks.
+- Elemen `display:none` eksplisit tetap dilewati; jika nanti muncul saat dibuka/di-scroll,
+  observer/rescan menangkapnya.
+- Tag yang selalu dilewati: `SCRIPT, STYLE, NOSCRIPT, TEMPLATE, TEXTAREA, SVG, PRE, CODE,
+  CANVAS, VIDEO, AUDIO`; `#kb-tr-overlay-root`, `#kb-reader`.
+
+### 5.2 Pipeline pemicu (`BrowserScreen.kt` + `AutoTranslateTriggers.kt`)
+
+Semua pass scan memakai satu fungsi inti:
+`runTextScan(tabId, view, controller, generation, reset, autoScope, trigger, onDone)`:
+loop `scanTextScript` → kumpulkan `newBlocks` + statistik → bila `reset=false`, panggil
+`controller.appendScannedBlocks(generation, blocks)`; bila `reset=true`, panggil
+`controller.beginLoad(trigger)` dulu lalu append dengan generation baru. Hasil dengan
+generation lama dibuang.
+
+Jenis pemicu dan `beginLoad` (naikkan `loadGeneration` + reset antrean teks):
+
+| Pemicu | Deteksi | Aksi |
+|---|---|---|
+| Reload penuh / navigasi baru | `onPageFinished` (main frame) | `beginLoad`, tunggu DOM-settle, scan `reset=true` |
+| SPA / PJAX | `doUpdateVisitedHistory` (debounce 800 ms) **atau** `href` dari probe/scan berbeda dari URL sesi | `beginLoad`, tunggu DOM-settle, scan `reset=true` |
+| Back/Forward | `onPageFinished`/marker | marker lengkap → `NONE`; tidak lengkap → scan inkremental `reset=false` (id lama dipulihkan dari cache) |
+| Swap konten URL sama | `stats.replaced` (lihat 5.3) | `beginLoad`, reset penanda JS, tunggu settle, scan `reset=true` |
+| Konten bertahap | DOM-settle timeout, pass +1,5 dtk/+3,5 dtk, observer, scroll | scan inkremental `reset=false`, `autoScope=true` |
+| Manual "Pindai Ulang Sisa" | tombol panel | scan inkremental `reset=false`, `autoScope=false`, abaikan batas ticker |
+| Manual "Terjemahkan Ulang Semua" | tombol panel | `beginLoad`, reset penanda JS, scan `reset=true`, `autoScope=false`, terjemahkan `bypassCache=true` |
+
+- Pass pasca-load: setelah scan awal selesai dan terjemahan dimulai, dua scan inkremental
+  terjadwal +1.500 ms dan +3.500 ms (hanya tab aktif, Otomatis ON, mode mencakup Teks,
+  bukan `.txt`, bukan `restoredForCurrentLoad`).
+- Loop probe: `LaunchedEffect` per tab aktif selama syarat di atas; tiap 800 ms panggil
+  `consume` probe; `href` berubah → perlakuan SPA; `dirty` → satu pass scan. Observer
+  dipasang setelah scan awal; dilepas saat tab nonaktif/pindah, restore, Otomatis OFF,
+  mode tanpa Teks, reload, atau composable dispose.
+- Tab kembali aktif: jalankan satu pass inkremental untuk mengejar perubahan yang
+  terlewat saat tab di latar.
+- `BrowserScreen` tetap memegang WebView; `AppViewModel`/sesi tidak perlu tahu detail
+  scan. Controller hanya menerima blok + generation.
+- `collectTextInto` lama diganti `runTextScan`; jalur `.txt` (`preparePlainTextScript` →
+  `onTextBlocks`) tidak berubah dan tidak ikut observer/rescan.
+
+### 5.3 DOM-settle dan deteksi swap (`translator/TextRescanPolicy.kt`, baru)
+
+Kelas murni (tanpa Android) agar mudah diuji:
+
+- `DomSettleTracker(quietMs = 700, timeoutMs = 3000, pollMs = 150)`:
+  `offer(signature, nowMs): SettleResult { WAIT, SCAN }`. Stabil bila `candidates` dan
+  `textLen` tidak berubah selama `quietMs`; `SCAN` juga saat `timeoutMs` tercapai atau
+  `ready` belum lengkap lewat batas. Kotlin memanggil `domSignatureScript()` tiap `pollMs`.
+- `isTickerText(text)` / `isTranslatable` filter tambahan: pola jam (`12:30`, `12.30 PM`),
+  tanggal, waktu relatif (`5 menit lalu`), angka+satuan (`1,2 rb`, `3K`), counter views.
+- `shouldTreatAsContentSwap(appliedMissing, appliedTotal, newBlocks)`: true bila
+  `appliedTotal >= 4 && appliedMissing * 2 >= appliedTotal` (≥50% id yang pernah
+  diterapkan sudah hilang dari DOM). `appliedMissing` dihitung di scan JS dengan
+  membandingkan kunci `__kbTrApplied` terhadap span yang ada di dokumen.
+- `RescanSchedule`: jeda pasca-load `[1500, 3500]` ms, interval probe 800 ms, throttle
+  observer 800 ms, throttle scroll 1000 ms.
+- Daftar selector chrome (5.4) sebagai konstanta string yang disuntikkan ke script.
+
+### 5.4 Kecualian rescan otomatis (keputusan A)
+
+Hanya berlaku saat `autoScope=true`. Elemen dengan leluhur yang cocok salah satu:
+
+```
+footer, nav, [role="navigation"], [role="contentinfo"],
+[class*="comment"], [id*="comment"], [class*="komentar"],
+[class*="recommend"], [id*="recommend"], [class*="related"],
+[class*="sidebar"], [class*="widget"], [class*="ads"], [class*="advert"]
+```
+
+- Tidak berlaku untuk scan awal dan "Pindai Ulang Sisa" (`autoScope=false`) supaya
+  chapter yang kebetulan berada di kontainer ber-class aneh tetap terbaca.
+- Teks ticker/angka/jam ditolak oleh filter teks di semua mode scan.
+- Guard per node: node `done` yang berubah karena auto-rescan hanya diterjemahkan ulang
+  maksimal **2 kali per load** (`__kbTrApplyCount`); setelah itu perubahan diabaikan
+  sampai "Terjemahkan Ulang Semua" / chapter baru.
+
+### 5.5 Antrean append & versi (`PageTranslationController.kt`)
+
+Model antrean per controller (satu per tab):
+
+- `loadGeneration: Int` — naik hanya di `beginLoad(trigger)`: batalkan worker teks
+  (`textVersion++`), kosongkan `textBlocks`, `translations`, antrean, `failedChunks`,
+  `restoredForCurrentLoad=false`, reset diagnostik. Mode/pengaturan/tabPaused tetap.
+- `textBlocks: List<String>` — indeks == id JS.
+- `translationsById: MutableMap<Int, String>` — hasil terjemahan semua blok.
+- `chunks: List<QueuedChunk>` dengan status `PENDING | IN_FLIGHT | DONE | FAILED` dan
+  `TextChunk` (indeks, blok, konteks). `progressTotal = chunks.size`,
+  `progressChunk = jumlah DONE` (termasuk chunk yang terpenuhi cache),
+  `failedChunks = jumlah FAILED`.
+
+Operasi:
+
+- `appendScannedBlocks(generation: Int, blocks: List<ScannedTextBlock>): Int`
+  - Tolak (return 0) bila `generation != loadGeneration`, `tabPaused`, atau
+    `restoredForCurrentLoad`.
+  - Tambahkan teks ke `textBlocks` (id berurutan; bila ada celah, tolak pass sebagai
+    tidak valid). Pecah blok **baru** dengan `PageTextChunker` (40 blok / 3.500 karakter,
+    konteks 2 baris dari chunk sebelumnya). Untuk tiap chunk, blok yang ada di cache
+    langsung diisi (`translationsById`), blok yang belum diantrikan ke AI; chunk yang
+    semua bloknya cache-hit langsung `DONE`.
+  - Tambahkan chunk ke ekor antrean; `progressTotal` otomatis naik (`3` → `5`).
+  - Bila worker teks tidak aktif, jalankan worker.
+  - Kembalikan jumlah blok yang ditambahkan.
+- `beginLoad(trigger)` — dipanggil sebelum scan `reset=true`; mengembalikan generation baru.
+- `translateText(bypassCache)` (tombol terjemahkan / nonton teks penuh) tetap ada:
+  `invalidateText` versi lama diganti `resetTextQueue(bypassCache)` yang mengosongkan
+  antrean & `translationsById` lalu mengantrikan semua `textBlocks` (cache dihormati
+  kecuali `bypassCache`). Perilaku test lama dipertahankan.
+- Worker teks (`ensureTextWorker`): selama antrean punya `PENDING`, ambil satu, tandai
+  `IN_FLIGHT`, panggil `translateChunkAdaptive` (split JSON rusak yang sudah ada).
+  - Sukses: tulis hasil ke `translationsById` + cache, chunk `DONE`, update state
+    `translations`, `applied=false` (pemicu apply DOM), `progressChunk`, diagnostik.
+  - Gagal setelah retry/split: chunk `FAILED`, `failedChunks++`, `error = pesan terakhir`,
+    **lanjut ke chunk berikutnya**. Retry HTTP 429/5xx + `Retry-After` sudah ada di
+    `AiClient` dan tetap dipakai; tidak ada retry tambahan di controller.
+  - Saat antrean habis: `textJob=null`, `isLoading=false`; bila `failedChunks>0` error
+    berisi ringkasan kegagalan, selain itu `error=null`.
+- `retryFailedTextChunks()`: ubah chunk `FAILED` → `PENDING` (posisi tetap),
+  `failedChunks=0`, `error=null`, jalankan worker. Hanya chunk gagal yang dikirim ulang.
+- `restore()`: seperti sekarang (batalkan, `restoredForCurrentLoad=true`), tambah
+  mengosongkan antrean & status. Append dari rescan ditolak selama flag true.
+- Append **tidak** menaikkan `loadGeneration` maupun membatalkan chunk `IN_FLIGHT`;
+  ini kunci agar Batch 1–3 tidak menjadi stale saat Batch 4–5 masuk.
+
+State `PageTranslationState` tambahan: `failedChunks: Int = 0`,
+`isScanningText: Boolean = false`, `scanDiagnostics: ScanDiagnostics? = null`,
+`totalBlocks: Int` (bisa `textBlocks.size`). `textWarnings` dipertahankan artinya
+(jumlah chunk gagal) untuk kompatibilitas test/UI lama.
+
+### 5.6 Diagnostik (`ScanDiagnostics` di `TranslationModels.kt`)
+
+Data class ringan yang disimpan di state (bukan log Android agar aman di JUnit murni):
+
+```
+ScanDiagnostics(
+  url, loadGeneration,
+  lastTrigger: ScanTrigger,   // PAGE_FINISHED, SPA_ROUTE, DOM_SETTLE, MUTATION, SCROLL, MANUAL, RELOAD, TOGGLE_ON, BACK_FORWARD
+  scannedNodes, skipped: Map<String, Int>,
+  initialChunks, totalChunks, completedChunks, failedChunks,
+  stopReason: ScanStopReason? // DONE, CANCELLED, STALE_GENERATION, ERROR, EMPTY_PASS
+)
+```
+
+- Diperbarui oleh controller saat append/worker selesai; trigger & `skipped` berasal dari
+  `stats` hasil scan.
+- Ditampilkan di panel terurai sebagai satu baris: `"142 blok • 5 batch • 0 gagal"`
+  (tag `page-translator-scan-summary`).
+
+### 5.7 UI panel (`PageTranslatorPanel.kt`)
+
+- Mini-bar: status memakai `progressChunk/progressTotal` yang sudah ada; saat
+  `isScanningText` dan belum ada batch baru, `miniStatusText` menampilkan
+  "Memindai teks baru…". Tombol "Ulangi Gagal" (tag lama `page-translator-retry-failed`)
+  muncul bila `failedChunks > 0 || imageProgressFailed > 0`.
+- Panel terurai (bagian teks, hanya bila bukan `.txt`):
+  - **"Pindai Ulang Sisa"** — tag `page-translator-rescan-remaining`; tersedia saat
+    `textBlocks.isNotEmpty()` atau Otomatis ON. Memanggil callback baru
+    `onRescanRemaining` (dari BrowserScreen: scan inkremental `autoScope=false`, lalu
+    append; worker jalan walau Otomatis OFF).
+  - **"Terjemahkan Ulang Semua"** — pertahankan tombol yang ada (tag yang ada dibiarkan);
+    handler di BrowserScreen diarahkan ke pipeline reset penuh untuk halaman non-`.txt`.
+  - **"Ulangi Gagal"** — di panel terurai memanggil `retryFailedTextChunks()` untuk teks
+    dan `retryFailedImages` untuk gambar; hanya yang gagal.
+  - Baris diagnostik `page-translator-scan-summary`.
+- Callback baru `onRescanRemaining: () -> Unit = {}` ditambahkan ke signature
+  `PageTranslatorPanel` dengan default agar test lama tetap kompilasi.
+
+### 5.8 Cache
+
+`TranslationCache` tidak berubah: kunci sudah memuat teks, bahasa target, instruksi
+gaya, model, dan `PROMPT_VERSION`. Header/navigasi berulang antar chapter otomatis
+cache-hit; chunk yang seluruhnya cache-hit langsung `DONE` tanpa panggilan AI.
+
+## 6. Yang Diserahkan ke Builder
+
+- Urutan implementasi diusulkan mengikuti 7 task rencana sumber (diagnostik →
+  DOM-settle/pemicu → paging marker & filter DOM → rescan inkremental & append →
+  ketahanan batch/versi → UI → regresi & checklist perangkat), dengan test lebih dulu
+  di tiap task sesuai `test-driven-development`.
+- Nama fungsi/script pada dokumen ini adalah kontrak yang diusulkan; builder boleh
+  menyesuaikan nama selama perilaku dan tag test tetap.
+- Nilai ambang (700 ms settle, 800 ms probe/observer, 1000 ms scroll, 1500/3500 ms pass,
+  maks 2 auto-retranslate per node, 50% swap, 40 blok/3.500 karakter) sudah final
+  kecuali test menunjukkan perlu penyesuaian.
+- File yang disentuh: `translator/PageScripts.kt`, `translator/PageTranslationController.kt`,
+  `translator/TranslationModels.kt`, `translator/AutoTranslateTriggers.kt`,
+  `translator/TextRescanPolicy.kt` (baru), `ui/BrowserScreen.kt`,
+  `ui/translator/PageTranslatorPanel.kt`; test: `PageScriptsTest`,
+  `PageTranslationControllerTest`, `TranslatorAutoGuardsTest`, `PageTranslatorPanelTest`,
+  `TranslationCacheTest`, `TextRescanPolicyTest` (baru).
+- Di luar jangkauan builder: checklist perangkat nyata (SPA, bfcache, `content-visibility`,
+  animasi fade-in, jam/iklan bergerak, tombol "Kembalikan asli") dicatat sebagai langkah
+  manual pengguna setelah CI hijau.
+
+## 7. Verifikasi
+
+- Unit/UI test lokal: `.\gradlew.bat :app:testDebugUnitTest --rerun --console=plain` hijau.
+- Skenario wajib di `PageTranslationControllerTest`:
+  1. Pass 1: 100 blok → 3 batch; pass 2 saat batch 2 selesai: 65 blok baru → total 5
+     batch; Batch 1–3 tidak dipanggil ulang; akhir 165 blok terjemah semua.
+  2. Pass 2 tanpa blok baru → 0 panggilan AI.
+  3. Ticker berubah berulang → dibatasi (≤2 auto per id), tidak loop.
+  4. Chunk 4 gagal → chunk 5 tetap selesai; `failedChunks=1`; "Ulangi Gagal" hanya
+     mengirim chunk 4.
+  5. Append tidak menaikkan generation / tidak membuat chunk lama stale; hasil scan
+     generation lama ditolak; `restore()` menghentikan append.
+  6. Chunk cache-hit menaikkan `progressChunk` tanpa panggilan AI.
+- `PageScriptsTest`: DOM menyisip di atas saat paging tidak menggeser/mengulang; node
+  ditimpa teks chapter baru terdeteksi dirty; `opacity:0` / `content-visibility:auto`
+  ikut; `<br><br>` terpecah per text node; guard `__kbTrApplying` mencegah loop; selector
+  chrome hanya dilewati saat `autoScope`; ticker ditolak.
+- `TranslatorAutoGuardsTest`/`TextRescanPolicyTest`: settle waiter, swap 50%, jadwal pass,
+  debounce SPA, guard tab/restore/auto-off.
+- `PageTranslatorPanelTest`: tombol/tag baru, baris diagnostik, batch count naik.
+- `assembleDebug` hijau; push → CI; checklist perangkat dicatat terpisah.
